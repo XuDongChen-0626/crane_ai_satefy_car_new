@@ -1,0 +1,50 @@
+source "Kconfig.zephyr"
+
+rsource "module/system_health_service/Kconfig"
+rsource "module/network_manager_service/Kconfig"
+rsource "module/time_manager_service/Kconfig"
+rsource "module/ota_manager_service/Kconfig"
+rsource "module/device_param_server/Kconfig"
+rsource "module/device_identity_service/Kconfig"
+rsource "module/fault_dump_service/Kconfig"
+rsource "module/modbus_data_model/Kconfig"
+rsource "module/modbus_tcp_server/Kconfig"
+
+menu "Craner AI safety car application"
+
+choice CAR_CRANE_TYPE
+	prompt "Tower crane type"
+	default CAR_CRANE_TYPE_FLAT_TOP
+	help
+	  Product crane type. The old firmware switched between flat-top and
+	  luffing-jib tower cranes with CURRENT_CRANE_TYPE; this is the Kconfig
+	  replacement.
+
+config CAR_CRANE_TYPE_FLAT_TOP
+	bool "Flat-top tower crane"
+	select CAR_ENABLE_BMS_MPPT
+	select CAR_ENABLE_GPS_SCHEDULE
+	help
+	  Flat-top trolley: BMS/MPPT (Modbus RTU), GPS/RTC power schedule,
+	  network bridge power and probes are enabled.
+
+config CAR_CRANE_TYPE_LUFFING_JIB
+	bool "Luffing-jib tower crane"
+	help
+	  Luffing-jib trolley: only lasers, CCTV probing and power control are
+	  enabled; BMS/MPPT/GPS schedule/bridge logic is compiled out.
+
+endchoice
+
+config CAR_ENABLE_BMS_MPPT
+	bool "BMS/MPPT Modbus RTU polling"
+	help
+	  Internal symbol selected for the flat-top product.
+
+config CAR_ENABLE_GPS_SCHEDULE
+	bool "GPS/RTC schedule and standby handling"
+	help
+	  Internal symbol selected for the flat-top product.
+
+endmenu
+

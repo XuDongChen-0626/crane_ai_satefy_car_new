@@ -1,0 +1,149 @@
+/*
+ * system_def.h - shared definitions for the crane AI safety car.
+ *
+ * Register addresses and semantics are kept identical to the original
+ * CubeMX firmware (crane_ai_satefy_car) so that existing Modbus TCP
+ * hosts keep working.
+ */
+#ifndef SYSTEM_DEF_H
+#define SYSTEM_DEF_H
+
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Logging (printf routed to uart5 by picolibc + Zephyr console)       */
+/* ------------------------------------------------------------------ */
+#define LOGD(...) printf("[DEBUG] " __VA_ARGS__)
+#define LOGI(...) printf("[INFO]  " __VA_ARGS__)
+#define LOGE(...) printf("[ERROR] " __VA_ARGS__)
+
+/* ------------------------------------------------------------------ */
+/* Register map sizes (same as the old database)                       */
+/* ------------------------------------------------------------------ */
+#define APP_HOLDING_SIZE 50U
+#define APP_INPUT_SIZE   50U
+#define APP_COIL_SIZE    40U
+
+/* ------------------ Input registers (FC04, read only) -------------- */
+#define INPUT_REG_HARDWARE_VERSION_HIGH  0U
+#define INPUT_REG_HARDWARE_VERSION_LOW   1U
+#define INPUT_REG_SOFTWARE_VERSION_HIGH  2U
+#define INPUT_REG_SOFTWARE_VERSION_LOW   3U
+#define INPUT_REG_SYSTEM_COMPILE_TIME_H  4U  /* MMDD (decimal) */
+#define INPUT_REG_SYSTEM_COMPILE_TIME_L  5U  /* HHMM (decimal) */
+#define INPUT_REG_CRANE_TYPE             6U  /* 1 flat-top / 2 luffing */
+
+#define HARDWARE_VERSION_MAJOR  2
+#define HARDWARE_VERSION_MINOR  0
+#define HARDWARE_VERSION_PATCH  0
+
+#define INPUT_REG_BMS_BATTERY              17U
+#define INPUT_REG_BMS_REMAIN_DISCHARGE_TIME 18U
+#define INPUT_REG_BMS_REMAIN_CHARGE_TIME   19U
+#define INPUT_REG_BMS_TOTAL_VOLTAGE        20U
+#define INPUT_REG_BMS_TOTAL_CURRENT        21U
+
+#define INPUT_REG_MPPT_PV_VOLTAGE      22U
+#define INPUT_REG_MPPT_PV_CURRENT      23U
+#define INPUT_REG_MPPT_LOAD_VOLTAGE    24U
+#define INPUT_REG_MPPT_CHARGE_STATUS   25U
+
+#define INPUT_REG_LASER_01_DISTANCE    32U
+#define INPUT_REG_LASER_02_DISTANCE    33U
+
+/* ------------------ Holding registers (FC03/06/16) ------------------ */
+#define HOLDING_REG_RTC_TIME        3U
+#define HOLDING_REG_POWER_ON_TIME   4U
+#define HOLDING_REG_POWER_OFF_TIME  5U
+#define HOLDING_REG_SYSTEM_STATUS   6U
+
+#define POWER_OFF_DEFAULT ((19U << 8) | 0U)  /* 19:00 */
+#define POWER_ON_DEFAULT  ((7U << 8) | 0U)   /* 07:00 */
+
+/* ------------------ Coils (FC01/05/15) ----------------------------- */
+#define COIL_REG_CMD_REBOOT           0U
+#define COIL_REG_CMD_3V3_EN           1U
+#define COIL_REG_CMD_5V_EN            2U
+#define COIL_REG_CMD_LASER_EN         3U
+#define COIL_REG_CMD_4G_EN            4U
+#define COIL_REG_CMD_BRIDGE_EN        5U
+#define COIL_REG_CMD_IS_ENTRY_STANDBY 6U
+#define COIL_REG_CMD_IS_IN_POWER_SAVE 7U
+#define COIL_REG_IS_ENTRY_SLEEP_CMD   8U
+
+#define COIL_REG_STATUS_3V3    16U
+#define COIL_REG_STATUS_5V     17U
+#define COIL_REG_STATUS_LASER  18U
+#define COIL_REG_STATUS_4G     19U
+#define COIL_REG_STATUS_IS_POWER_SAVE 20U
+#define COIL_REG_BMS_IS_CHARGING      21U
+#define COIL_REG_ERR_STATUS_BRIDGE    22U
+#define COIL_REG_BMS_IS_READABLE      23U
+#define COIL_REG_MPPT_IS_READABLE     24U
+#define COIL_REG_LASER_01_IS_READABLE 25U
+#define COIL_REG_LASER_02_IS_READABLE 26U
+#define COIL_REG_ERR_STATUS_CCTV      27U
+#define COIL_REG_IS_IN_SLEEP_STATUS   28U
+#define COIL_REG_STATUS_BRIDGE        29U
+
+/* ------------------------------------------------------------------ */
+/* Crane type                                                          */
+/* ------------------------------------------------------------------ */
+#define CRANE_TYPE_FLAT_TOP  1
+#define CRANE_TYPE_LUFFING   2
+
+/* ------------------------------------------------------------------ */
+/* BMS / MPPT Modbus RTU master                                        */
+/* ------------------------------------------------------------------ */
+#define SLAVE_BMS_ID  2
+#define SLAVE_MPPT_ID 1
+
+#define REG_BATTERY_LEVEL        0x0000
+#define REG_TOTAL_CURRENT        0x0001
+#define REG_TOTAL_VOLTAGE        0x0002
+#define REG_REMAIN_DISCHARGE     0x0007
+#define REG_REMAIN_CHARGE        0x0008
+
+#define REG_MPPT_PV_VOLTAGE      0x3100
+#define REG_MPPT_PV_CURRENT      0x3101
+#define REG_MPPT_LOAD_VOLTAGE    0x310C
+#define REG_MPPT_LOAD_CURRENT    0x310D
+#define REG_MPPT_DEVICE_STATUS   0x3201
+
+#define MODBUS_WAIT_TIMEOUT_MS   1000U
+#define BMS_SAMPLE_BUFFER_SIZE   30U
+#define BMS_SAMPLE_VALID_COUNT   20U
+
+/* ------------------------------------------------------------------ */
+/* GPS / RTC / standby                                                 */
+/* ------------------------------------------------------------------ */
+#define RTC_BKP_MAGIC_NUMBER 0x5AA5U
+#define TIMEZONE_OFFSET_BEIJING 8
+
+/* ------------------------------------------------------------------ */
+/* Network probe targets (same as the old firmware)                    */
+/* ------------------------------------------------------------------ */
+#define IP_ADDR_CCTV   "192.168.61.52"
+#define IP_ADDR_BRIDGE "192.168.61.62"
+#define CCTV_PORT      80
+#define BRIDGE_PORT    80
+#define PING_TIMEOUT_MS 1500U
+
+/* ------------------------------------------------------------------ */
+/* Global runtime flags (defined in src/car_task.c)                    */
+/* ------------------------------------------------------------------ */
+extern volatile uint8_t is_power_sleep_flag; /* 1 = sleep mode active */
+extern volatile uint8_t is_ota_updating;     /* 1 = OTA in progress */
+extern uint16_t car_main_status;             /* 1 normal / 2 sleep / 3 error */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SYSTEM_DEF_H */
+

@@ -1,0 +1,313 @@
+/*
+ * car_supervisor.c - system status aggregation, power control, and CCTV /
+ * bridge online probing.
+ * Ported from app_sys_monitor.c of the CubeMX firmware.
+ */
+#include "car_supervisor.h"
+
+#include <string.h>
+
+#include <zephyr/kernel.h>
+#include <zephyr/sys/reboot.h>
+
+#include <zephyr/posix/netinet/in.h>
+#include <zephyr/posix/sys/socket.h>
+#include <zephyr/posix/arpa/inet.h>
+#include <zephyr/posix/unistd.h>
+#include <zephyr/net/socket.h>
+
+#include "board.h"
+#include "osal_zephyr.h"
+#include "modbus_compat.h"
+#include "system_def.h"
+
+/* ------------------------------------------------------------------ */
+/* System status aggregation (1 s period)                              */
+/* ------------------------------------------------------------------ */
+static void process_sys_monitor_logic(void)
+{
+	uint8_t temp_sleep_flag = 0U;
+	uint8_t err_bms = 0U;
+	uint8_t err_mppt = 0U;
+	uint8_t err_laser1 = 0U;
+	uint8_t err_laser2 = 0U;
+	uint8_t err_cctv = 0U;
+	uint8_t err_bridge = 0U;
+
+	(void)mb_get_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS,
+					 &temp_sleep_flag);
+	is_power_sleep_flag = temp_sleep_flag;
+
+	if (is_power_sleep_flag == 1U) {
+		car_main_status = 2U; /* sleep */
+		(void)mb_set_holding_reg_by_address(HOLDING_REG_SYSTEM_STATUS,
+						    car_main_status);
+		return;
+	}
+
+	(void)mb_get_coil_reg_by_address(COIL_REG_LASER_01_IS_READABLE,
+					 &err_laser1);
+	(void)mb_get_coil_reg_by_address(COIL_REG_LASER_02_IS_READABLE,
+					 &err_laser2);
+	(void)mb_get_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, &err_cctv);
+
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	(void)mb_get_coil_reg_by_address(COIL_REG_BMS_IS_READABLE, &err_bms);
+	(void)mb_get_coil_reg_by_address(COIL_REG_MPPT_IS_READABLE, &err_mppt);
+	(void)mb_get_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, &err_bridge);
+
+	if (err_bms == 1U || err_mppt == 1U || err_laser1 == 1U ||
+	    err_laser2 == 1U || err_cctv == 1U || err_bridge == 1U) {
+		car_main_status = 3U; /* error */
+	} else {
+		car_main_status = 1U; /* normal */
+	}
+#else
+	if (err_laser1 == 1U || err_laser2 == 1U || err_cctv == 1U) {
+		car_main_status = 3U;
+	} else {
+		car_main_status = 1U;
+	}
+#endif
+
+	printf("[INFO] car_main_status: %d\n", car_main_status);
+	(void)mb_set_holding_reg_by_address(HOLDING_REG_SYSTEM_STATUS,
+					    car_main_status);
+}
+
+/* ------------------------------------------------------------------ */
+/* Power control (1 s period)                                          */
+/* ------------------------------------------------------------------ */
+static void set_3v3_power(bool on)
+{
+	GPIO_WRITE(power_3v_gpio, on);
+	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_3V3, on ? 0U : 1U);
+}
+
+static void set_5v_power(bool on)
+{
+	GPIO_WRITE(power_5v_gpio, on);
+	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_5V, on ? 0U : 1U);
+}
+
+static void set_laser_power(bool on)
+{
+	/* power_laser is declared GPIO_ACTIVE_LOW in the DTS: logical 1 = on. */
+	GPIO_WRITE(power_laser_gpio, on);
+	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_LASER, on ? 0U : 1U);
+}
+
+static void set_4g_power(bool on)
+{
+	GPIO_WRITE(power_4g_gpio, on);
+	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_4G, on ? 0U : 1U);
+}
+
+static void set_bridge_power(bool on)
+{
+	GPIO_WRITE(bridge_en_gpio, on);
+	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
+}
+
+static void power_control_logic(void)
+{
+	uint8_t reboot_cmd = 0U;
+	uint8_t sleep_cmd = 0U;
+	uint8_t sleep_status = 0U;
+	uint8_t cmd = 0U;
+	uint8_t status = 0U;
+
+	/* ---------------- system reboot ---------------- */
+	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_REBOOT, &reboot_cmd);
+	if (reboot_cmd == 1U) {
+		LOGI("[SYS] Reboot command received, reset in 1 s...\n");
+		(void)mb_set_coil_reg_by_address(COIL_REG_CMD_REBOOT, 0);
+		k_msleep(1000);
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+
+	/* ---------------- sleep mode ---------------- */
+	(void)mb_get_coil_reg_by_address(COIL_REG_IS_ENTRY_SLEEP_CMD, &sleep_cmd);
+	(void)mb_get_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, &sleep_status);
+
+	if (sleep_cmd == 1U) {
+		if (sleep_status == 0U) {
+			LOGI("Enter SLEEP Mode: all peripherals OFF\n");
+			set_3v3_power(false);
+			set_5v_power(false);
+			set_laser_power(false);
+			set_4g_power(false);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+			set_bridge_power(false);
+#endif
+			is_power_sleep_flag = 1U;
+			(void)mb_set_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
+		}
+		return;
+	}
+
+	if (sleep_cmd == 0U && sleep_status == 1U) {
+		LOGI("Exit SLEEP Mode\n");
+		set_3v3_power(true);
+		set_5v_power(true);
+		set_laser_power(true);
+		set_4g_power(true);
+		set_bridge_power(true);
+		is_power_sleep_flag = 0U;
+		(void)mb_set_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
+	}
+
+	/* ---------------- individual rail commands ---------------- */
+	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_3V3_EN, &cmd);
+	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_3V3, &status);
+	if (cmd == 0U && status == 1U) {
+		LOGI("3.3V Power ON\n");
+		set_3v3_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOGI("3.3V Power OFF\n");
+		set_3v3_power(false);
+	}
+
+	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_5V_EN, &cmd);
+	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_5V, &status);
+	if (cmd == 0U && status == 1U) {
+		LOGI("5V Power ON\n");
+		set_5v_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOGI("5V Power OFF\n");
+		set_5v_power(false);
+	}
+
+	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_LASER_EN, &cmd);
+	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_LASER, &status);
+	if (cmd == 0U && status == 1U) {
+		LOGI("LASER Power ON\n");
+		set_laser_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOGI("LASER Power OFF\n");
+		set_laser_power(false);
+	}
+
+	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_4G_EN, &cmd);
+	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_4G, &status);
+	if (cmd == 0U && status == 1U) {
+		LOGI("4G Module Power ON\n");
+		set_4g_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOGI("4G Module Power OFF\n");
+		set_4g_power(false);
+	}
+
+	/* Bridge independent control stays commented out (same as old code). */
+	(void)cmd; (void)status;
+}
+
+/* ------------------------------------------------------------------ */
+/* TCP port probe for CCTV / bridge                                    */
+/* ------------------------------------------------------------------ */
+static int tcp_port_probe(const char *target_ip, uint16_t port)
+{
+	struct sockaddr_in target_addr;
+	struct linger slinger;
+	int sock;
+	int ret;
+
+	sock = socket(AF_INET, SOCK_STREAM, 0);
+	if (sock < 0) {
+		return 0;
+	}
+
+	memset(&target_addr, 0, sizeof(target_addr));
+	target_addr.sin_family = AF_INET;
+	target_addr.sin_port = htons(port);
+	if (inet_pton(AF_INET, target_ip, &target_addr.sin_addr) != 1) {
+		close(sock);
+		return 0;
+	}
+
+	/* Blocking connect is bounded by CONFIG_NET_SOCKETS_CONNECT_TIMEOUT
+	 * (1500 ms) and returns immediately when the interface is down.
+	 */
+	ret = connect(sock, (const struct sockaddr *)&target_addr,
+		      sizeof(target_addr));
+
+	/* Force RST instead of FIN so the peer releases the TCP PCB at once. */
+	slinger.l_onoff = 1;
+	slinger.l_linger = 0;
+	(void)setsockopt(sock, SOL_SOCKET, SO_LINGER,
+			 &slinger, sizeof(slinger));
+	close(sock);
+
+	return (ret == 0) ? 1 : 0;
+}
+
+static void net_probe_logic(void)
+{
+	if (is_power_sleep_flag == 1U || is_ota_updating == 1U) {
+		return;
+	}
+
+	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
+		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, 0);
+		LOGI("CCTV Service is ONLINE!\n");
+	} else {
+		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, 1);
+		LOGE("CCTV Service is OFFLINE!!!\n");
+	}
+
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
+		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, 0);
+		LOGI("BRIDGE Service is ONLINE!\n");
+	} else {
+		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, 1);
+		LOGE("BRIDGE Service is OFFLINE!!!\n");
+	}
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Threads                                                             */
+/* ------------------------------------------------------------------ */
+static void sys_monitor_thread(void *a, void *b, void *c)
+{
+	(void)a; (void)b; (void)c;
+
+	for (;;) {
+		process_sys_monitor_logic();
+		net_probe_logic();
+		k_msleep(1000);
+	}
+}
+
+static void power_control_thread(void *a, void *b, void *c)
+{
+	(void)a; (void)b; (void)c;
+
+	GPIO_WRITE(bridge_en_gpio, 1);
+	for (;;) {
+		power_control_logic();
+		k_msleep(1000);
+	}
+}
+
+K_THREAD_STACK_DEFINE(sys_monitor_stack, 4096);
+static struct k_thread sys_monitor_thread_obj;
+
+K_THREAD_STACK_DEFINE(power_control_stack, 4096);
+static struct k_thread power_control_thread_obj;
+
+void car_supervisor_start(void)
+{
+	k_thread_create(&sys_monitor_thread_obj, sys_monitor_stack,
+			K_THREAD_STACK_SIZEOF(sys_monitor_stack),
+			sys_monitor_thread, NULL, NULL, NULL,
+			OSAL_PRIO_BELOW_NORMAL, 0, K_NO_WAIT);
+	k_thread_name_set(&sys_monitor_thread_obj, "SysMonitorTask");
+
+	k_thread_create(&power_control_thread_obj, power_control_stack,
+			K_THREAD_STACK_SIZEOF(power_control_stack),
+			power_control_thread, NULL, NULL, NULL,
+			OSAL_PRIO_ABOVE_NORMAL, 0, K_NO_WAIT);
+	k_thread_name_set(&power_control_thread_obj, "PowerCtrlTask");
+}

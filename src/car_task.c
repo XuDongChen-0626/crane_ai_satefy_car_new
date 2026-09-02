@@ -1,0 +1,65 @@
+/*
+ * car_task.c - application threads (replaces app_car_task.c + freertos.c).
+ */
+#include "car_task.h"
+
+#include "system_def.h"
+#include "board.h"
+#include "osal_zephyr.h"
+
+#include "car_laser.h"
+#include "car_supervisor.h"
+#include "car_bms_mppt.h"
+#include "car_gps.h"
+#include "modbus_rtu_master.h"
+
+#include <zephyr/kernel.h>
+#include <zephyr/sys/util.h>
+
+/* Shared runtime flags (old sys_def.c globals). */
+volatile uint8_t is_power_sleep_flag = 0;
+volatile uint8_t is_ota_updating = 0;
+uint16_t car_main_status = 1;
+
+/* ---------------- heartbeat LED thread ---------------- */
+K_THREAD_STACK_DEFINE(heart_led_stack, 2048);
+static struct k_thread heart_led_thread_obj;
+
+static void heart_led_thread(void *a, void *b, void *c)
+{
+	(void)a; (void)b; (void)c;
+
+	for (;;) {
+		gpio_pin_toggle_dt(&heartbeat_led_gpio);
+		k_msleep(1000);
+	}
+}
+
+static void heart_led_start(void)
+{
+	k_thread_create(&heart_led_thread_obj, heart_led_stack,
+			K_THREAD_STACK_SIZEOF(heart_led_stack),
+			heart_led_thread, NULL, NULL, NULL,
+			OSAL_PRIO_BELOW_NORMAL, 0, K_NO_WAIT);
+	k_thread_name_set(&heart_led_thread_obj, "HeartLedTask");
+}
+
+void init_app_car_task(void)
+{
+	printf("[INFO] [CAR] starting application threads\r\n");
+
+#if defined(CONFIG_CAR_ENABLE_BMS_MPPT)
+	init_modbus_master();
+	car_bms_mppt_start();
+#endif
+
+#if defined(CONFIG_CAR_ENABLE_GPS_SCHEDULE)
+	car_gps_start();
+#endif
+
+	car_laser_start();
+	car_supervisor_start();
+	heart_led_start();
+
+	printf("[INFO] [CAR] application threads started\r\n");
+}
