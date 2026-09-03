@@ -1,4 +1,4 @@
-/*
+﻿/*
  * main.c - Zephyr application entry point.
  */
 #include <zephyr/kernel.h>
@@ -9,6 +9,9 @@
 
 #include "board.h"
 #include "osal_zephyr.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_main, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 /*
  * IWDG feed thread. The old firmware only fed the watchdog from the web/OTA
@@ -24,7 +27,7 @@ static void watchdog_feed_thread(void *a, void *b, void *c)
 	(void)a; (void)b; (void)c;
 
 	if (!device_is_ready(wdt)) {
-		printf("[WDT][E] watchdog device not ready\r\n");
+		LOG_ERR("watchdog device not ready");
 		return;
 	}
 
@@ -35,16 +38,16 @@ static void watchdog_feed_thread(void *a, void *b, void *c)
 
 	wdt_id = wdt_install_timeout(wdt, &cfg);
 	if (wdt_id < 0) {
-		printf("[WDT][E] wdt_install_timeout failed: %d\r\n", wdt_id);
+		LOG_ERR("wdt_install_timeout failed: %d", wdt_id);
 		return;
 	}
 
 	if (wdt_setup(wdt, 0) != 0) {
-		printf("[WDT][E] wdt_setup failed\r\n");
+		LOG_ERR("wdt_setup failed");
 		return;
 	}
 
-	printf("[WDT][I] IWDG armed, feeding every 5 s\r\n");
+	LOG_INF("IWDG armed, feeding every 5 s");
 	for (;;) {
 		(void)wdt_feed(wdt, wdt_id);
 		k_msleep(5000);

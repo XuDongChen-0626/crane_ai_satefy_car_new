@@ -20,6 +20,9 @@
 #include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 /* ------------------------------------------------------------------ */
 /* System status aggregation (1 s period)                              */
@@ -70,7 +73,7 @@ static void process_sys_monitor_logic(void)
 	}
 #endif
 
-	printf("[INFO] car_main_status: %d\n", car_main_status);
+	LOG_INF("car_main_status: %d", car_main_status);
 	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
 					    car_main_status);
 }
@@ -120,7 +123,7 @@ static void power_control_logic(void)
 	/* ---------------- system reboot ---------------- */
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_REBOOT, &reboot_cmd);
 	if (reboot_cmd == 1U) {
-		LOGI("[SYS] Reboot command received, reset in 1 s...\n");
+		LOG_INF("[SYS] Reboot command received, reset in 1 s...");
 		(void)modbus_data_model_write_coil(COIL_REG_CMD_REBOOT, 0);
 		k_msleep(1000);
 		sys_reboot(SYS_REBOOT_COLD);
@@ -132,7 +135,7 @@ static void power_control_logic(void)
 
 	if (sleep_cmd == 1U) {
 		if (sleep_status == 0U) {
-			LOGI("Enter SLEEP Mode: all peripherals OFF\n");
+			LOG_INF("Enter SLEEP Mode: all peripherals OFF");
 			set_3v3_power(false);
 			set_5v_power(false);
 			set_laser_power(false);
@@ -147,7 +150,7 @@ static void power_control_logic(void)
 	}
 
 	if (sleep_cmd == 0U && sleep_status == 1U) {
-		LOGI("Exit SLEEP Mode\n");
+		LOG_INF("Exit SLEEP Mode");
 		set_3v3_power(true);
 		set_5v_power(true);
 		set_laser_power(true);
@@ -161,40 +164,40 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_3V3_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_3V3, &status);
 	if (cmd == 0U && status == 1U) {
-		LOGI("3.3V Power ON\n");
+		LOG_INF("3.3V Power ON");
 		set_3v3_power(true);
 	} else if (cmd == 1U && status == 0U) {
-		LOGI("3.3V Power OFF\n");
+		LOG_INF("3.3V Power OFF");
 		set_3v3_power(false);
 	}
 
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_5V_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_5V, &status);
 	if (cmd == 0U && status == 1U) {
-		LOGI("5V Power ON\n");
+		LOG_INF("5V Power ON");
 		set_5v_power(true);
 	} else if (cmd == 1U && status == 0U) {
-		LOGI("5V Power OFF\n");
+		LOG_INF("5V Power OFF");
 		set_5v_power(false);
 	}
 
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER, &status);
 	if (cmd == 0U && status == 1U) {
-		LOGI("LASER Power ON\n");
+		LOG_INF("LASER Power ON");
 		set_laser_power(true);
 	} else if (cmd == 1U && status == 0U) {
-		LOGI("LASER Power OFF\n");
+		LOG_INF("LASER Power OFF");
 		set_laser_power(false);
 	}
 
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_4G_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_4G, &status);
 	if (cmd == 0U && status == 1U) {
-		LOGI("4G Module Power ON\n");
+		LOG_INF("4G Module Power ON");
 		set_4g_power(true);
 	} else if (cmd == 1U && status == 0U) {
-		LOGI("4G Module Power OFF\n");
+		LOG_INF("4G Module Power OFF");
 		set_4g_power(false);
 	}
 
@@ -249,19 +252,19 @@ static void net_probe_logic(void)
 
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
-		LOGI("CCTV Service is ONLINE!\n");
+		LOG_INF("CCTV Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
-		LOGE("CCTV Service is OFFLINE!!!\n");
+		LOG_ERR("CCTV Service is OFFLINE!!!");
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
-		LOGI("BRIDGE Service is ONLINE!\n");
+		LOG_INF("BRIDGE Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
-		LOGE("BRIDGE Service is OFFLINE!!!\n");
+		LOG_ERR("BRIDGE Service is OFFLINE!!!");
 	}
 #endif
 }

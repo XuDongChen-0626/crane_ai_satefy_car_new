@@ -1,4 +1,4 @@
-/*
+﻿/*
  * modbus_rtu_master.c - Zephyr Modbus RTU master port.
  * BMS (slave 2) and MPPT (slave 1) share uart7 at 9600 baud.
  */
@@ -10,6 +10,9 @@
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_modbus_master, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 static modbus_uart_t modbus_uart7 = {
 	.dev = DEVICE_DT_GET(DT_NODELABEL(uart7)),
@@ -36,6 +39,6 @@ void init_modbus_master(void)
 	ModbusInit(&bms_mppt_master);
 	ModbusStart(&bms_mppt_master);
 
-	LOGI("modbus RTU master (BMS+MPPT) initialized on uart7\r\n");
+	LOG_INF("modbus RTU master (BMS+MPPT) initialized on uart7");
 }
 

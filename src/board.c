@@ -1,4 +1,4 @@
-/*
+﻿/*
  * board.c - board init / application entry glue.
  */
 #include "board.h"
@@ -9,6 +9,9 @@
 #include "car_task.h"
 #include "uart_manage_port.h"
 #include "system_def.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_board, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 void board_gpio_init(void)
 {
@@ -28,8 +31,8 @@ void board_gpio_init(void)
 void init_app(void)
 {
 	specify_redirect_uart(NULL);
-	printf("\r\n[BOOT] craner_ai_safety_car (Zephyr)\r\n");
-	printf("[INFO] [BOARD] fw time: %s %s\r\n", __DATE__, __TIME__);
+	LOG_INF("[BOOT] craner_ai_safety_car (Zephyr)");
+	LOG_INF("fw time: %s %s", __DATE__, __TIME__);
 
 	board_gpio_init();
 	init_uart_manage();

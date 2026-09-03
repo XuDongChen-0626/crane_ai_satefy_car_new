@@ -14,6 +14,9 @@
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "modbus_rtu_master.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_bms_mppt, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 typedef enum {
 	READ_BATT_LEVEL = 0,
@@ -112,13 +115,13 @@ static void process_mppt_logic(void)
 				mppt_read_results[READ_MPPT_CHARGE_STATUS]);
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  (uint16_t)status);
-			LOGD("MPPT Charge Status = %d (Raw Reg: %04X)\n",
+			LOG_DBG("MPPT Charge Status = %d (Raw Reg: %04X)",
 			     (int)status, mppt_read_results[READ_MPPT_CHARGE_STATUS]);
 		} else {
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  0xFFFFU);
 			(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE, 1);
-			LOGE("MPPT Charge Status read fail\n");
+			LOG_ERR("MPPT Charge Status read fail");
 		}
 	}
 }
@@ -155,7 +158,7 @@ static void process_bms_logic(void)
 				}
 			}
 		} else {
-			LOGE("READ_REMAIN_DISCHARGE read fail: %d\n", err1);
+			LOG_ERR("READ_REMAIN_DISCHARGE read fail: %d", err1);
 		}
 
 		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_REMAIN_CHARGE]);
@@ -171,7 +174,7 @@ static void process_bms_logic(void)
 				}
 			}
 		} else {
-			LOGE("BMS charge time read fail: %d\n", err2);
+			LOG_ERR("BMS charge time read fail: %d", err2);
 		}
 	}
 
@@ -188,11 +191,11 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 0);
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
 							  bms_read_results[READ_BATT_LEVEL]);
-			LOGD("BMS read success, Battery = %d\n",
+			LOG_DBG("BMS read success, Battery = %d",
 			     bms_read_results[READ_BATT_LEVEL]);
 		} else {
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 1);
-			LOGE("BMS modbus master read failed: %d\n", err);
+			LOG_ERR("BMS modbus master read failed: %d", err);
 		}
 
 		if (discharge_count > 0U) {
@@ -237,10 +240,10 @@ static void process_bms_logic(void)
 				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_VOLTAGE,
 							  bms_read_results[READ_TOTAL_VOLTAGE]);
-			LOGD("BMS total voltage = %d\n",
+			LOG_DBG("BMS total voltage = %d",
 			     bms_read_results[READ_TOTAL_VOLTAGE]);
 		} else {
-			LOGE("BMS total voltage read fail\n");
+			LOG_ERR("BMS total voltage read fail");
 		}
 
 		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_TOTAL_CURRENT]);
@@ -253,15 +256,15 @@ static void process_bms_logic(void)
 				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)(-val));
 				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 0);
-				LOGD("BMS discharging, current = %d\n", abs_val);
+				LOG_DBG("BMS discharging, current = %d", abs_val);
 			} else {
 				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)val);
 				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 1);
-				LOGD("BMS charging, current = %d\n", abs_val);
+				LOG_DBG("BMS charging, current = %d", abs_val);
 			}
 		} else {
-			LOGE("BMS total current read fail\n");
+			LOG_ERR("BMS total current read fail");
 		}
 	}
 }

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * car_task.c - application threads (replaces app_car_task.c + freertos.c).
  */
 #include "car_task.h"
@@ -15,6 +15,9 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_task, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 /* Shared runtime flags (old sys_def.c globals). */
 volatile uint8_t is_power_sleep_flag = 0;
@@ -46,7 +49,7 @@ static void heart_led_start(void)
 
 void init_app_car_task(void)
 {
-	printf("[INFO] [CAR] starting application threads\r\n");
+	LOG_INF("[CAR] starting application threads");
 
 #if defined(CONFIG_CAR_ENABLE_BMS_MPPT)
 	init_modbus_master();
@@ -61,5 +64,5 @@ void init_app_car_task(void)
 	car_supervisor_start();
 	heart_led_start();
 
-	printf("[INFO] [CAR] application threads started\r\n");
+	LOG_INF("[CAR] application threads started");
 }

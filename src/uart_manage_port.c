@@ -1,4 +1,4 @@
-/*
+﻿/*
  * uart_manage_port.c - Zephyr UART table for the car.
  *
  *   "laser_01" -> usart6 (PC6/PC7, 115200)
@@ -12,6 +12,9 @@
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_uart, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 #if defined(__GNUC__)
 #define DMA_BUFFER __attribute__((aligned(32)))
@@ -91,19 +94,19 @@ void init_uart_manage(void)
 		int ret = uart_manage_register_interface(
 			(uart_inferface_t *)&uart_manage_table[i]);
 		if (ret != UART_MANAGE_OK) {
-			LOGE("uart_manage register %s failed: %d\r\n",
+			LOG_ERR("uart_manage register %s failed: %d",
 			     uart_manage_table[i].name, ret);
 			continue;
 		}
 
 		ret = uart_manage_enable_recv(uart_manage_table[i].uart_dev);
 		if (ret != UART_MANAGE_OK) {
-			LOGE("uart_manage enable %s failed: %d\r\n",
+			LOG_ERR("uart_manage enable %s failed: %d",
 			     uart_manage_table[i].name, ret);
 			continue;
 		}
 
-		LOGI("uart_manage init %s ok\r\n", uart_manage_table[i].name);
+		LOG_INF("uart_manage init %s ok", uart_manage_table[i].name);
 	}
 }
 

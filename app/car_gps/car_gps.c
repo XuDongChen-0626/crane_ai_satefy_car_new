@@ -18,6 +18,9 @@
 #include "pwr_stm32.h"
 #include "board.h"
 #include "osal_zephyr.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_gps, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 #define CAR_RTC_DEV   DEVICE_DT_GET(DT_NODELABEL(rtc))
 #define CAR_BBRAM_DEV DEVICE_DT_GET(DT_NODELABEL(bbram))
@@ -58,10 +61,10 @@ static void print_internal_rtc_time(void)
 	struct rtc_time tm = {0};
 
 	if (rtc_get_time(CAR_RTC_DEV, &tm) != 0) {
-		LOGE("[RTC] rtc_get_time failed\r\n");
+		LOG_ERR("[RTC] rtc_get_time failed");
 		return;
 	}
-	LOGI("[RTC] Internal Beijing Time: %02d:%02d:%02d\r\n",
+	LOG_INF("[RTC] Internal Beijing Time: %02d:%02d:%02d",
 	     tm.tm_hour, tm.tm_min, tm.tm_sec);
 }
 
@@ -77,13 +80,13 @@ static void sync_time_from_host(uint16_t host_time_hhmm)
 	tm.tm_sec = 0;
 
 	if (rtc_set_time(CAR_RTC_DEV, &tm) != 0) {
-		LOGE("[RTC] rtc_set_time failed\r\n");
+		LOG_ERR("[RTC] rtc_set_time failed");
 		return;
 	}
 
 	rtc_bkp_write_magic();
 	s_gps_synced = 1U;
-	LOGI("[RTC] Time synced from Host: %02d:%02d\r\n",
+	LOG_INF("[RTC] Time synced from Host: %02d:%02d",
 	     target_hour, target_minute);
 }
 
@@ -92,20 +95,20 @@ static void rtc_power_init(void)
 	uint16_t current_off_time = 0U;
 	struct rtc_time tm = {0};
 
-	LOGI("[PWR] System Boot\r\n");
+	LOG_INF("[PWR] System Boot");
 
 	if (pwr_wakeup_from_standby()) {
-		LOGI("[PWR] from hard standby\r\n");
+		LOG_INF("[PWR] from hard standby");
 		pwr_clear_standby_flag();
 		s_gps_synced = 1U;
 	} else {
-		LOGI("[PWR] cold start\r\n");
+		LOG_INF("[PWR] cold start");
 		if (rtc_bkp_read_magic()) {
-			LOGI("[PWR] RTC time is valid (Coin Cell active)!\r\n");
+			LOG_INF("[PWR] RTC time is valid (Coin Cell active)!");
 			s_gps_synced = 1U;
 			print_internal_rtc_time();
 		} else {
-			LOGI("[PWR] RTC time invalid, waiting for host sync...\r\n");
+			LOG_INF("[PWR] RTC time invalid, waiting for host sync...");
 			s_gps_synced = 0U;
 		}
 	}
@@ -117,7 +120,7 @@ static void rtc_power_init(void)
 						    POWER_OFF_DEFAULT);
 		(void)modbus_data_model_write_holding(HOLDING_REG_POWER_ON_TIME,
 						    POWER_ON_DEFAULT);
-		LOGI("[PWR] Init default schedule: OFF=%02d:%02d, ON=%02d:%02d\r\n",
+		LOG_INF("[PWR] Init default schedule: OFF=%02d:%02d, ON=%02d:%02d",
 		     POWER_OFF_DEFAULT >> 8, POWER_OFF_DEFAULT & 0xFFU,
 		     POWER_ON_DEFAULT >> 8, POWER_ON_DEFAULT & 0xFFU);
 	}
@@ -126,7 +129,7 @@ static void rtc_power_init(void)
 		uint16_t now_hhmm =
 			(uint16_t)(((uint8_t)tm.tm_hour << 8) | (uint8_t)tm.tm_min);
 		(void)modbus_data_model_write_holding(HOLDING_REG_RTC_TIME, now_hhmm);
-		LOGI("[PWR] Init RTC to Modbus reg: %02d:%02d\r\n",
+		LOG_INF("[PWR] Init RTC to Modbus reg: %02d:%02d",
 		     tm.tm_hour, tm.tm_min);
 	}
 }
@@ -143,24 +146,24 @@ static void set_alarm_b(uint8_t local_h, uint8_t local_m)
 
 	if (rtc_alarm_set_time(CAR_RTC_DEV, CAR_RTC_ALARM_B_ID, mask,
 			       &alarm) != 0) {
-		LOGE("[RTC] Alarm B SET FAILED!\r\n");
+		LOG_ERR("[RTC] Alarm B SET FAILED!");
 		return;
 	}
-	LOGI("[RTC] Standby Alarm B set: %02d:%02d\r\n", local_h, local_m);
+	LOG_INF("[RTC] Standby Alarm B set: %02d:%02d", local_h, local_m);
 }
 
 static void enter_standby(void)
 {
 	if (!rtc_bkp_read_magic()) {
-		LOGE("[PWR-ERR] Backup domain invalid, magic lost\r\n");
+		LOG_ERR("[PWR-ERR] Backup domain invalid, magic lost");
 		return;
 	}
 	if (!s_gps_synced) {
-		LOGE("[PWR-ERR] RTC never synced, abort standby\r\n");
+		LOG_ERR("[PWR-ERR] RTC never synced, abort standby");
 		return;
 	}
 
-	LOGI("[PWR] enter STM32 hard standby mode...\r\n");
+	LOG_INF("[PWR] enter STM32 hard standby mode...");
 	k_msleep(200);
 	GPIO_WRITE(gps_en_gpio, 0);
 	k_msleep(100);
@@ -218,7 +221,7 @@ static void rtc_power_schedule_check(void)
 
 	if (now_hhmm != last_trigger_hhmm) {
 		if (now_hhmm == off_hhmm) {
-			LOGI("[PWR] Auto Trigger: Enter Soft Sleep\r\n");
+			LOG_INF("[PWR] Auto Trigger: Enter Soft Sleep");
 			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
 			last_trigger_hhmm = now_hhmm;
 
@@ -230,7 +233,7 @@ static void rtc_power_schedule_check(void)
 				enter_standby();
 			}
 		} else if (now_hhmm == on_hhmm) {
-			LOGI("[PWR] Auto Trigger: Exit Soft Sleep\r\n");
+			LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");
 			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
 			last_trigger_hhmm = now_hhmm;
 		}

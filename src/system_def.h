@@ -1,4 +1,4 @@
-/*
+﻿/*
  * system_def.h - shared definitions for the crane AI safety car.
  *
  * Register addresses and semantics are kept identical to the original
@@ -16,11 +16,9 @@ extern "C" {
 #endif
 
 /* ------------------------------------------------------------------ */
-/* Logging (printf routed to uart5 by picolibc + Zephyr console)       */
+/* Logging: use Zephyr LOG_*; every translation unit registers itself */
+/* with LOG_MODULE_REGISTER().                                        */
 /* ------------------------------------------------------------------ */
-#define LOGD(...) printf("[DEBUG] " __VA_ARGS__)
-#define LOGI(...) printf("[INFO]  " __VA_ARGS__)
-#define LOGE(...) printf("[ERROR] " __VA_ARGS__)
 
 /* ------------------------------------------------------------------ */
 /* Register map sizes (same as the old database)                       */
@@ -146,4 +144,3 @@ extern uint16_t car_main_status;             /* 1 normal / 2 sleep / 3 error */
 #endif
 
 #endif /* SYSTEM_DEF_H */
-

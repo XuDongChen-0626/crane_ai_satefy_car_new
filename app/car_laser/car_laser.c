@@ -13,6 +13,9 @@
 #include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
+#include <zephyr/logging/log.h>
+LOG_MODULE_REGISTER(car_laser, CONFIG_LOG_DEFAULT_LEVEL);
+
 
 static uint32_t laser_offline_cnt_01;
 static uint32_t laser_offline_cnt_02;
@@ -53,18 +56,18 @@ static void process_single_laser(const char *uart_name,
 				if (status == 1U) {
 					uint16_t distance =
 						(uint16_t)((buf[5] << 8) | buf[6]);
-					LOGD("[%s] Range Success: %d m\r\n",
+					LOG_DBG("[%s] Range Success: %d m",
 					     uart_name, distance);
 					(void)modbus_data_model_write_input(input_reg_add,
 									  distance);
 				} else {
-					LOGE("[%s] Measure Failed, write 0m\r\n",
+					LOG_ERR("[%s] Measure Failed, write 0m",
 					     uart_name);
 					(void)modbus_data_model_write_input(input_reg_add, 0);
 				}
 				frame_found = true;
 			} else {
-				LOGE("[%s] Checksum Error! Calc:0x%02X, Recv:0x%02X\r\n",
+				LOG_ERR("[%s] Checksum Error! Calc:0x%02X, Recv:0x%02X",
 				     uart_name, checksum, buf[7]);
 			}
 			available = lwrb_get_full(&m_obj->process_ring_buffer);
@@ -81,7 +84,7 @@ static void process_single_laser(const char *uart_name,
 		if (*offline_cnt > 3U) {
 			(void)modbus_data_model_write_coil(err_reg_add, 1);
 			(void)modbus_data_model_write_input(input_reg_add, 0);
-			LOGE("[%s] Offline! Data cannot be read\r\n", uart_name);
+			LOG_ERR("[%s] Offline! Data cannot be read", uart_name);
 		}
 	}
 }
