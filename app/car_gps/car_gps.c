@@ -1,4 +1,4 @@
-/*
+﻿/*
  * car_gps.c - host time sync, RTC power schedule and STANDBY handling.
  * Ported from app_gps.c of the CubeMX firmware. The RTC keeps Beijing
  * wall-clock time (same convention as the original firmware).
@@ -14,7 +14,7 @@
 #include <zephyr/kernel.h>
 
 #include "system_def.h"
-#include "modbus_compat.h"
+#include "modbus_data_model.h"
 #include "pwr_stm32.h"
 #include "board.h"
 #include "osal_zephyr.h"
@@ -110,12 +110,12 @@ static void rtc_power_init(void)
 		}
 	}
 
-	(void)mb_get_holding_reg_by_address(HOLDING_REG_POWER_OFF_TIME,
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME,
 					    &current_off_time);
 	if (current_off_time == 0U) {
-		(void)mb_set_holding_reg_by_address(HOLDING_REG_POWER_OFF_TIME,
+		(void)modbus_data_model_write_holding(HOLDING_REG_POWER_OFF_TIME,
 						    POWER_OFF_DEFAULT);
-		(void)mb_set_holding_reg_by_address(HOLDING_REG_POWER_ON_TIME,
+		(void)modbus_data_model_write_holding(HOLDING_REG_POWER_ON_TIME,
 						    POWER_ON_DEFAULT);
 		LOGI("[PWR] Init default schedule: OFF=%02d:%02d, ON=%02d:%02d\r\n",
 		     POWER_OFF_DEFAULT >> 8, POWER_OFF_DEFAULT & 0xFFU,
@@ -125,7 +125,7 @@ static void rtc_power_init(void)
 	if (rtc_get_time(CAR_RTC_DEV, &tm) == 0) {
 		uint16_t now_hhmm =
 			(uint16_t)(((uint8_t)tm.tm_hour << 8) | (uint8_t)tm.tm_min);
-		(void)mb_set_holding_reg_by_address(HOLDING_REG_RTC_TIME, now_hhmm);
+		(void)modbus_data_model_write_holding(HOLDING_REG_RTC_TIME, now_hhmm);
 		LOGI("[PWR] Init RTC to Modbus reg: %02d:%02d\r\n",
 		     tm.tm_hour, tm.tm_min);
 	}
@@ -183,7 +183,7 @@ static void rtc_power_schedule_check(void)
 	int16_t diff;
 	uint8_t beijing_h;
 	uint8_t beijing_m;
-	uint8_t is_standby_flag = 0U;
+	bool is_standby_flag = false;
 	static uint16_t last_trigger_hhmm = 0xFFFFU;
 
 	if (rtc_get_time(CAR_RTC_DEV, &tm) != 0) {
@@ -195,7 +195,7 @@ static void rtc_power_schedule_check(void)
 	now_hhmm = (uint16_t)((beijing_h << 8) | beijing_m);
 
 	/* Host forced time write detection (diff >= 2 minutes). */
-	(void)mb_get_holding_reg_by_address(HOLDING_REG_RTC_TIME, &reg_time);
+	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_TIME, &reg_time);
 	now_minutes = (int16_t)(beijing_h * 60 + beijing_m);
 	reg_minutes = (int16_t)(((reg_time >> 8) & 0xFFU) * 60 + (reg_time & 0xFFU));
 	diff = (int16_t)abs(reg_minutes - now_minutes);
@@ -207,22 +207,22 @@ static void rtc_power_schedule_check(void)
 		now_hhmm = reg_time;
 	}
 
-	(void)mb_set_holding_reg_by_address(HOLDING_REG_RTC_TIME, now_hhmm);
+	(void)modbus_data_model_write_holding(HOLDING_REG_RTC_TIME, now_hhmm);
 
 	if (!rtc_bkp_read_magic()) {
 		return;
 	}
 
-	(void)mb_get_holding_reg_by_address(HOLDING_REG_POWER_OFF_TIME, &off_hhmm);
-	(void)mb_get_holding_reg_by_address(HOLDING_REG_POWER_ON_TIME, &on_hhmm);
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME, &off_hhmm);
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME, &on_hhmm);
 
 	if (now_hhmm != last_trigger_hhmm) {
 		if (now_hhmm == off_hhmm) {
 			LOGI("[PWR] Auto Trigger: Enter Soft Sleep\r\n");
-			(void)mb_set_coil_reg_by_address(COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
+			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
 			last_trigger_hhmm = now_hhmm;
 
-			(void)mb_get_coil_reg_by_address(COIL_REG_CMD_IS_ENTRY_STANDBY,
+			(void)modbus_data_model_read_coil(COIL_REG_CMD_IS_ENTRY_STANDBY,
 							 &is_standby_flag);
 			if (is_standby_flag == 1U) {
 				uint8_t on_h_local = (uint8_t)((on_hhmm >> 8) & 0xFFU);
@@ -231,7 +231,7 @@ static void rtc_power_schedule_check(void)
 			}
 		} else if (now_hhmm == on_hhmm) {
 			LOGI("[PWR] Auto Trigger: Exit Soft Sleep\r\n");
-			(void)mb_set_coil_reg_by_address(COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
+			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
 			last_trigger_hhmm = now_hhmm;
 		}
 	}

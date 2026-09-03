@@ -1,4 +1,4 @@
-/*
+﻿/*
  * car_bms_mppt.c - BMS + MPPT polling thread (Modbus RTU master, uart7).
  * Ported from app_bms.c + app_mppt.c of the CubeMX firmware.
  */
@@ -11,7 +11,7 @@
 
 #include "Modbus.h"
 #include "osal_zephyr.h"
-#include "modbus_compat.h"
+#include "modbus_data_model.h"
 #include "system_def.h"
 #include "modbus_rtu_master.h"
 
@@ -107,17 +107,17 @@ static void process_mppt_logic(void)
 				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
 			MpptChargeStatus_t status;
 
-			(void)mb_set_coil_reg_by_address(COIL_REG_MPPT_IS_READABLE, 0);
+			(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE, 0);
 			status = parse_mppt_charge_status(
 				mppt_read_results[READ_MPPT_CHARGE_STATUS]);
-			(void)mb_set_input_reg_by_address(INPUT_REG_MPPT_CHARGE_STATUS,
+			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  (uint16_t)status);
 			LOGD("MPPT Charge Status = %d (Raw Reg: %04X)\n",
 			     (int)status, mppt_read_results[READ_MPPT_CHARGE_STATUS]);
 		} else {
-			(void)mb_set_input_reg_by_address(INPUT_REG_MPPT_CHARGE_STATUS,
+			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  0xFFFFU);
-			(void)mb_set_coil_reg_by_address(COIL_REG_MPPT_IS_READABLE, 1);
+			(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE, 1);
 			LOGE("MPPT Charge Status read fail\n");
 		}
 	}
@@ -185,13 +185,13 @@ static void process_bms_logic(void)
 		err = (int)osal_notify_wait(osal_notify_current(),
 					    MODBUS_WAIT_TIMEOUT_MS);
 		if (err == OP_OK_QUERY) {
-			(void)mb_set_coil_reg_by_address(COIL_REG_BMS_IS_READABLE, 0);
-			(void)mb_set_input_reg_by_address(INPUT_REG_BMS_BATTERY,
+			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 0);
+			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
 							  bms_read_results[READ_BATT_LEVEL]);
 			LOGD("BMS read success, Battery = %d\n",
 			     bms_read_results[READ_BATT_LEVEL]);
 		} else {
-			(void)mb_set_coil_reg_by_address(COIL_REG_BMS_IS_READABLE, 1);
+			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 1);
 			LOGE("BMS modbus master read failed: %d\n", err);
 		}
 
@@ -200,11 +200,11 @@ static void process_bms_logic(void)
 			for (uint8_t i = 0U; i < discharge_count; i++) {
 				sum += discharge_samples[i];
 			}
-			(void)mb_set_input_reg_by_address(
+			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
 				(uint16_t)(sum / discharge_count));
 		} else {
-			(void)mb_set_input_reg_by_address(INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
+			(void)modbus_data_model_write_input(INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
 							  0xFFFFU);
 		}
 		memset(discharge_samples, 0, sizeof(discharge_samples));
@@ -216,11 +216,11 @@ static void process_bms_logic(void)
 			for (uint8_t i = 0U; i < charge_count; i++) {
 				sum += charge_samples[i];
 			}
-			(void)mb_set_input_reg_by_address(
+			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_REMAIN_CHARGE_TIME,
 				(uint16_t)(sum / charge_count));
 		} else {
-			(void)mb_set_input_reg_by_address(INPUT_REG_BMS_REMAIN_CHARGE_TIME,
+			(void)modbus_data_model_write_input(INPUT_REG_BMS_REMAIN_CHARGE_TIME,
 							  0xFFFFU);
 		}
 		memset(charge_samples, 0, sizeof(charge_samples));
@@ -235,7 +235,7 @@ static void process_bms_logic(void)
 		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_TOTAL_VOLTAGE]);
 		if (osal_notify_wait(osal_notify_current(),
 				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
-			(void)mb_set_input_reg_by_address(INPUT_REG_BMS_TOTAL_VOLTAGE,
+			(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_VOLTAGE,
 							  bms_read_results[READ_TOTAL_VOLTAGE]);
 			LOGD("BMS total voltage = %d\n",
 			     bms_read_results[READ_TOTAL_VOLTAGE]);
@@ -250,14 +250,14 @@ static void process_bms_logic(void)
 			uint16_t abs_val = (uint16_t)abs(val);
 
 			if (val <= 0) {
-				(void)mb_set_input_reg_by_address(INPUT_REG_BMS_TOTAL_CURRENT,
+				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)(-val));
-				(void)mb_set_coil_reg_by_address(COIL_REG_BMS_IS_CHARGING, 0);
+				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 0);
 				LOGD("BMS discharging, current = %d\n", abs_val);
 			} else {
-				(void)mb_set_input_reg_by_address(INPUT_REG_BMS_TOTAL_CURRENT,
+				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)val);
-				(void)mb_set_coil_reg_by_address(COIL_REG_BMS_IS_CHARGING, 1);
+				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 1);
 				LOGD("BMS charging, current = %d\n", abs_val);
 			}
 		} else {

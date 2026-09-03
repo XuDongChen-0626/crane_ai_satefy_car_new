@@ -1,4 +1,4 @@
-/*
+﻿/*
  * car_laser.c - SFA1000A laser rangefinder polling (uart6 / usart2).
  * Ported from app_laser.c of the CubeMX firmware.
  */
@@ -11,7 +11,7 @@
 
 #include "uart_manage.h"
 #include "osal_zephyr.h"
-#include "modbus_compat.h"
+#include "modbus_data_model.h"
 #include "system_def.h"
 
 static uint32_t laser_offline_cnt_01;
@@ -49,18 +49,18 @@ static void process_single_laser(const char *uart_name,
 				uint8_t status = buf[3];
 
 				*offline_cnt = 0U;
-				(void)mb_set_coil_reg_by_address(err_reg_add, 0);
+				(void)modbus_data_model_write_coil(err_reg_add, 0);
 				if (status == 1U) {
 					uint16_t distance =
 						(uint16_t)((buf[5] << 8) | buf[6]);
 					LOGD("[%s] Range Success: %d m\r\n",
 					     uart_name, distance);
-					(void)mb_set_input_reg_by_address(input_reg_add,
+					(void)modbus_data_model_write_input(input_reg_add,
 									  distance);
 				} else {
 					LOGE("[%s] Measure Failed, write 0m\r\n",
 					     uart_name);
-					(void)mb_set_input_reg_by_address(input_reg_add, 0);
+					(void)modbus_data_model_write_input(input_reg_add, 0);
 				}
 				frame_found = true;
 			} else {
@@ -79,8 +79,8 @@ static void process_single_laser(const char *uart_name,
 	} else {
 		(*offline_cnt)++;
 		if (*offline_cnt > 3U) {
-			(void)mb_set_coil_reg_by_address(err_reg_add, 1);
-			(void)mb_set_input_reg_by_address(input_reg_add, 0);
+			(void)modbus_data_model_write_coil(err_reg_add, 1);
+			(void)modbus_data_model_write_input(input_reg_add, 0);
 			LOGE("[%s] Offline! Data cannot be read\r\n", uart_name);
 		}
 	}

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * car_supervisor.c - system status aggregation, power control, and CCTV /
  * bridge online probing.
  * Ported from app_sys_monitor.c of the CubeMX firmware.
@@ -18,7 +18,7 @@
 
 #include "board.h"
 #include "osal_zephyr.h"
-#include "modbus_compat.h"
+#include "modbus_data_model.h"
 #include "system_def.h"
 
 /* ------------------------------------------------------------------ */
@@ -26,35 +26,35 @@
 /* ------------------------------------------------------------------ */
 static void process_sys_monitor_logic(void)
 {
-	uint8_t temp_sleep_flag = 0U;
-	uint8_t err_bms = 0U;
-	uint8_t err_mppt = 0U;
-	uint8_t err_laser1 = 0U;
-	uint8_t err_laser2 = 0U;
-	uint8_t err_cctv = 0U;
-	uint8_t err_bridge = 0U;
+	bool temp_sleep_flag = false;
+	bool err_bms = false;
+	bool err_mppt = false;
+	bool err_laser1 = false;
+	bool err_laser2 = false;
+	bool err_cctv = false;
+	bool err_bridge = false;
 
-	(void)mb_get_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS,
+	(void)modbus_data_model_read_coil(COIL_REG_IS_IN_SLEEP_STATUS,
 					 &temp_sleep_flag);
 	is_power_sleep_flag = temp_sleep_flag;
 
 	if (is_power_sleep_flag == 1U) {
 		car_main_status = 2U; /* sleep */
-		(void)mb_set_holding_reg_by_address(HOLDING_REG_SYSTEM_STATUS,
+		(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
 						    car_main_status);
 		return;
 	}
 
-	(void)mb_get_coil_reg_by_address(COIL_REG_LASER_01_IS_READABLE,
+	(void)modbus_data_model_read_coil(COIL_REG_LASER_01_IS_READABLE,
 					 &err_laser1);
-	(void)mb_get_coil_reg_by_address(COIL_REG_LASER_02_IS_READABLE,
+	(void)modbus_data_model_read_coil(COIL_REG_LASER_02_IS_READABLE,
 					 &err_laser2);
-	(void)mb_get_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, &err_cctv);
+	(void)modbus_data_model_read_coil(COIL_REG_ERR_STATUS_CCTV, &err_cctv);
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	(void)mb_get_coil_reg_by_address(COIL_REG_BMS_IS_READABLE, &err_bms);
-	(void)mb_get_coil_reg_by_address(COIL_REG_MPPT_IS_READABLE, &err_mppt);
-	(void)mb_get_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, &err_bridge);
+	(void)modbus_data_model_read_coil(COIL_REG_BMS_IS_READABLE, &err_bms);
+	(void)modbus_data_model_read_coil(COIL_REG_MPPT_IS_READABLE, &err_mppt);
+	(void)modbus_data_model_read_coil(COIL_REG_ERR_STATUS_BRIDGE, &err_bridge);
 
 	if (err_bms == 1U || err_mppt == 1U || err_laser1 == 1U ||
 	    err_laser2 == 1U || err_cctv == 1U || err_bridge == 1U) {
@@ -71,7 +71,7 @@ static void process_sys_monitor_logic(void)
 #endif
 
 	printf("[INFO] car_main_status: %d\n", car_main_status);
-	(void)mb_set_holding_reg_by_address(HOLDING_REG_SYSTEM_STATUS,
+	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
 					    car_main_status);
 }
 
@@ -81,54 +81,54 @@ static void process_sys_monitor_logic(void)
 static void set_3v3_power(bool on)
 {
 	GPIO_WRITE(power_3v_gpio, on);
-	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_3V3, on ? 0U : 1U);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_3V3, on ? 0U : 1U);
 }
 
 static void set_5v_power(bool on)
 {
 	GPIO_WRITE(power_5v_gpio, on);
-	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_5V, on ? 0U : 1U);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_5V, on ? 0U : 1U);
 }
 
 static void set_laser_power(bool on)
 {
 	/* power_laser is declared GPIO_ACTIVE_LOW in the DTS: logical 1 = on. */
 	GPIO_WRITE(power_laser_gpio, on);
-	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_LASER, on ? 0U : 1U);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_LASER, on ? 0U : 1U);
 }
 
 static void set_4g_power(bool on)
 {
 	GPIO_WRITE(power_4g_gpio, on);
-	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_4G, on ? 0U : 1U);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_4G, on ? 0U : 1U);
 }
 
 static void set_bridge_power(bool on)
 {
 	GPIO_WRITE(bridge_en_gpio, on);
-	(void)mb_set_coil_reg_by_address(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
 }
 
 static void power_control_logic(void)
 {
-	uint8_t reboot_cmd = 0U;
-	uint8_t sleep_cmd = 0U;
-	uint8_t sleep_status = 0U;
-	uint8_t cmd = 0U;
-	uint8_t status = 0U;
+	bool reboot_cmd = false;
+	bool sleep_cmd = false;
+	bool sleep_status = false;
+	bool cmd = false;
+	bool status = false;
 
 	/* ---------------- system reboot ---------------- */
-	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_REBOOT, &reboot_cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_REBOOT, &reboot_cmd);
 	if (reboot_cmd == 1U) {
 		LOGI("[SYS] Reboot command received, reset in 1 s...\n");
-		(void)mb_set_coil_reg_by_address(COIL_REG_CMD_REBOOT, 0);
+		(void)modbus_data_model_write_coil(COIL_REG_CMD_REBOOT, 0);
 		k_msleep(1000);
 		sys_reboot(SYS_REBOOT_COLD);
 	}
 
 	/* ---------------- sleep mode ---------------- */
-	(void)mb_get_coil_reg_by_address(COIL_REG_IS_ENTRY_SLEEP_CMD, &sleep_cmd);
-	(void)mb_get_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, &sleep_status);
+	(void)modbus_data_model_read_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, &sleep_cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_IS_IN_SLEEP_STATUS, &sleep_status);
 
 	if (sleep_cmd == 1U) {
 		if (sleep_status == 0U) {
@@ -141,7 +141,7 @@ static void power_control_logic(void)
 			set_bridge_power(false);
 #endif
 			is_power_sleep_flag = 1U;
-			(void)mb_set_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
+			(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
 		}
 		return;
 	}
@@ -154,12 +154,12 @@ static void power_control_logic(void)
 		set_4g_power(true);
 		set_bridge_power(true);
 		is_power_sleep_flag = 0U;
-		(void)mb_set_coil_reg_by_address(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
+		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
 	}
 
 	/* ---------------- individual rail commands ---------------- */
-	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_3V3_EN, &cmd);
-	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_3V3, &status);
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_3V3_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_3V3, &status);
 	if (cmd == 0U && status == 1U) {
 		LOGI("3.3V Power ON\n");
 		set_3v3_power(true);
@@ -168,8 +168,8 @@ static void power_control_logic(void)
 		set_3v3_power(false);
 	}
 
-	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_5V_EN, &cmd);
-	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_5V, &status);
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_5V_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_5V, &status);
 	if (cmd == 0U && status == 1U) {
 		LOGI("5V Power ON\n");
 		set_5v_power(true);
@@ -178,8 +178,8 @@ static void power_control_logic(void)
 		set_5v_power(false);
 	}
 
-	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_LASER_EN, &cmd);
-	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_LASER, &status);
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER, &status);
 	if (cmd == 0U && status == 1U) {
 		LOGI("LASER Power ON\n");
 		set_laser_power(true);
@@ -188,8 +188,8 @@ static void power_control_logic(void)
 		set_laser_power(false);
 	}
 
-	(void)mb_get_coil_reg_by_address(COIL_REG_CMD_4G_EN, &cmd);
-	(void)mb_get_coil_reg_by_address(COIL_REG_STATUS_4G, &status);
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_4G_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_4G, &status);
 	if (cmd == 0U && status == 1U) {
 		LOGI("4G Module Power ON\n");
 		set_4g_power(true);
@@ -248,19 +248,19 @@ static void net_probe_logic(void)
 	}
 
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
-		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, 0);
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
 		LOGI("CCTV Service is ONLINE!\n");
 	} else {
-		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_CCTV, 1);
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
 		LOGE("CCTV Service is OFFLINE!!!\n");
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
-		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, 0);
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
 		LOGI("BRIDGE Service is ONLINE!\n");
 	} else {
-		(void)mb_set_coil_reg_by_address(COIL_REG_ERR_STATUS_BRIDGE, 1);
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
 		LOGE("BRIDGE Service is OFFLINE!!!\n");
 	}
 #endif
