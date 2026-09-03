@@ -3,9 +3,6 @@
  */
 #include "board.h"
 
-#include <stdio.h>
-
-#include "printf_redirect.h"
 #include "car_task.h"
 #include "uart_manage_port.h"
 #include "system_def.h"
@@ -30,7 +27,6 @@ void board_gpio_init(void)
 
 void init_app(void)
 {
-	specify_redirect_uart(NULL);
 	LOG_INF("[BOOT] craner_ai_safety_car (Zephyr)");
 	LOG_INF("fw time: %s %s", __DATE__, __TIME__);
 
@@ -38,4 +34,3 @@ void init_app(void)
 	init_uart_manage();
 	init_app_car_task();
 }
-

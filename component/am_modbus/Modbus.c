@@ -12,10 +12,12 @@
  * (which pulls in the Zephyr kernel / UART / GPIO headers).
  */
 #include <stdio.h>
-#include "printf_redirect.h"
 
 #include "Modbus.h"
 #include <zephyr/spinlock.h>
+#include <zephyr/logging/log.h>
+
+LOG_MODULE_REGISTER(modbus_am, CONFIG_LOG_DEFAULT_LEVEL);
 
 #if ENABLE_TCP == 1
 #include "api.h"
@@ -374,7 +376,7 @@ void ModbusInit(modbusHandler_t * modH)
 	  }
 	  else
 	  {
-		  printf("Error: Modbus type not supported, choose a valid Type\n");
+		  LOG_ERR("Modbus type not supported, choose a valid Type");
 		  return;
 	  }
 
@@ -389,7 +391,7 @@ void ModbusInit(modbusHandler_t * modH)
   }
   else
   {
-	  printf("Error: No more Modbus handlers supported, increase MAX_M_HANDLERS\n");
+	  LOG_ERR("No more Modbus handlers supported, increase MAX_M_HANDLERS");
 	  return;
   }
 
@@ -411,13 +413,13 @@ void ModbusStart(modbusHandler_t * modH)
 
 	if(modH->xTypeHW != USART_HW && modH->xTypeHW != TCP_HW && modH->xTypeHW != USB_CDC_HW  && modH->xTypeHW != USART_HW_DMA )
 	{
-		printf("Error: Invalid hardware type selected\n");
+		LOG_ERR("Invalid hardware type selected");
 		return;
 	}
 
 	if (modH->xTypeHW == USART_HW_DMA && ENABLE_USART_DMA == 0  )
 	{
-		printf("Error: To use USART_HW_DMA you need to enable it in the ModbusConfig.h file\n");
+		LOG_ERR("To use USART_HW_DMA you need to enable it in the ModbusConfig.h file");
 		return;
 	}
 
@@ -434,7 +436,7 @@ void ModbusStart(modbusHandler_t * modH)
 
           if (modH->uModbusType == MB_SLAVE &&  modH->u16regs == NULL )
           {
-          	printf("Error: Define the DATA pointer shared through Modbus for slave mode\n");
+          	LOG_ERR("Define the DATA pointer shared through Modbus for slave mode");
           	return;
           }
 
@@ -442,7 +444,7 @@ void ModbusStart(modbusHandler_t * modH)
           if (modH->port == NULL || modH->port->dev == NULL ||
               !device_is_ready(modH->port->dev))
           {
-              printf("Error: Modbus UART port is not ready\n");
+              LOG_ERR("Modbus UART port is not ready");
               return;
           }
 
@@ -470,7 +472,7 @@ void ModbusStart(modbusHandler_t * modH)
           {
          	  while(1)
          	  {
-         	    printf("error Master ID must be zero");
+         	    LOG_ERR("error Master ID must be zero");
 				k_msleep(1000);
          	  }
 
@@ -480,7 +482,7 @@ void ModbusStart(modbusHandler_t * modH)
           {
               	  while(1)
                	  {
-                  	printf("error Master ID must be zero");
+                  	LOG_ERR("error Master ID must be zero");
 					k_msleep(1000);
                	  }
 
@@ -508,7 +510,7 @@ void ModbusStartCDC(modbusHandler_t * modH)
 
     if (modH->uModbusType == MB_SLAVE &&  modH->u16regs == NULL )
     {
-    	printf("Error: Define the DATA pointer shared through Modbus for slave mode\n");
+    	LOG_ERR("Define the DATA pointer shared through Modbus for slave mode");
     	return;
     }
 
@@ -751,7 +753,7 @@ void StartTaskModbusSlave(void *argument1, void *argument2, void *argument3)
 	  {
 	      modH->i8lastError = ERR_BUFF_OVERFLOW;
 	   	  modH->u16errCnt++;
-		  printf("Error: Buffer overflow, frame too large\n");
+		  LOG_WRN_RATELIMIT("Buffer overflow, frame too large");
 		  continue;
 	  }
 
@@ -778,7 +780,7 @@ void StartTaskModbusSlave(void *argument1, void *argument2, void *argument3)
       //The size of the frame is invalid
       modH->i8lastError = ERR_BAD_SIZE;
       modH->u16errCnt++;
-      printf("Error: Frame size too small\n");
+      LOG_WRN_RATELIMIT("Frame size too small");
 	  continue;
     }
 
@@ -810,13 +812,13 @@ void StartTaskModbusSlave(void *argument1, void *argument2, void *argument3)
 	    if (u8exception != ERR_TIME_OUT)
 		{
 			// Print failure banner and dump the offending request frame for debugging
-			printf("P:VALIDATE,err=0x%02X,size=%u\r\n", (unsigned)u8exception, (unsigned)modH->u8BufferSize);
+			LOG_WRN_RATELIMIT("P:VALIDATE,err=0x%02X,size=%u", (unsigned)u8exception, (unsigned)modH->u8BufferSize);
 			if (modH->u8BufferSize >= 2) {
-				printf("P:VALIDATE,id=0x%02X,func=0x%02X\r\n", modH->u8Buffer[0], modH->u8Buffer[1]);
+				LOG_WRN_RATELIMIT("P:VALIDATE,id=0x%02X,func=0x%02X", modH->u8Buffer[0], modH->u8Buffer[1]);
 			}
 		    buildException( u8exception, modH);
 			sendTxBuffer(modH);
-			printf("[ModbusLib]Error: %d\n", u8exception);
+			LOG_WRN_RATELIMIT("[ModbusLib] exception: %d", u8exception);
 		}
 		modH->i8lastError = u8exception;
 		//return u8exception
@@ -886,7 +888,7 @@ void ModbusQuery(modbusHandler_t * modH, modbus_t telegram )
 	(void)modbus_queue_push_back(&modH->QueueTelegramHandle, &telegram);
 	}
 	else{
-		printf("Error: A slave cannot send queries as a master\n");
+		LOG_ERR("A slave cannot send queries as a master");
 		return;
 	}
 }
@@ -903,7 +905,7 @@ uint32_t ModbusQueryV2(modbusHandler_t * modH, modbus_t telegram )
 
 	}
 	else{
-		printf("Error: A slave cannot send queries as a master\n");
+		LOG_ERR("A slave cannot send queries as a master");
 		return ERR_NOT_MASTER;
 	}
 }
@@ -1277,9 +1279,9 @@ void StartTaskModbusMaster(void *argument1, void *argument2, void *argument3)
 		  modH->i8lastError = ERR_BAD_SIZE;
 		  modH->u16errCnt++;
 		  // Print a clear failure banner before dump
-		  printf("P:BAD_SIZE,size=%u", (unsigned)modH->u8BufferSize);
+		  LOG_WRN_RATELIMIT("P:BAD_SIZE,size=%u", (unsigned)modH->u8BufferSize);
 		  if (modH->u8BufferSize >= 2) {
-			  printf("id=0x%02X func=0x%02X\r\n", modH->u8Buffer[0], modH->u8Buffer[1]);
+			  LOG_WRN_RATELIMIT("P:BAD_SIZE,id=0x%02X func=0x%02X", modH->u8Buffer[0], modH->u8Buffer[1]);
 		  }
 		  osal_notify_signal(telegram.notify, (uint32_t)modH->i8lastError);
 		  continue;
@@ -1299,9 +1301,9 @@ void StartTaskModbusMaster(void *argument1, void *argument2, void *argument3)
 		 modH->i8state = COM_IDLE;
          modH->i8lastError = u8exception;
 		// Print a clear failure banner with error code and basic header fields (if present)
-		printf("P:VALIDATE,err=0x%02X,size=%u\r\n", (unsigned)u8exception, (unsigned)modH->u8BufferSize);
+		LOG_WRN_RATELIMIT("P:VALIDATE,err=0x%02X,size=%u", (unsigned)u8exception, (unsigned)modH->u8BufferSize);
 		if (modH->u8BufferSize >= 2) {
-				printf("id=0x%02X func=0x%02X\r\n", modH->u8Buffer[0], modH->u8Buffer[1]);
+				LOG_WRN_RATELIMIT("P:VALIDATE,id=0x%02X func=0x%02X", modH->u8Buffer[0], modH->u8Buffer[1]);
 		}
 		 osal_notify_signal(telegram.notify, (uint32_t)modH->i8lastError);
 	     continue;
@@ -1879,12 +1881,12 @@ static void mb_trim_sticky_packet(modbusHandler_t *modH)
 
 		// 找到首个有效帧
 		if (off > 0) {
-			printf("P:RESYNC,drop_head=%u,first_frame_len=%u\r\n", (unsigned)off, (unsigned)exp);
+			LOG_WRN_RATELIMIT("P:RESYNC,drop_head=%u,first_frame_len=%u", (unsigned)off, (unsigned)exp);
 			memmove(buf, buf + off, exp);
 		}
 		// 裁剪尾部粘连
 		if ((off + exp) < size) {
-			printf("P:STICKY,extra=%u,trimmed_len=%u\r\n", (unsigned)(size - (off + exp)), (unsigned)exp);
+			LOG_WRN_RATELIMIT("P:STICKY,extra=%u,trimmed_len=%u", (unsigned)(size - (off + exp)), (unsigned)exp);
 		}
 		modH->u8BufferSize = exp;
 		return;

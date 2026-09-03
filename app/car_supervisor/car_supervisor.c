@@ -73,7 +73,7 @@ static void process_sys_monitor_logic(void)
 	}
 #endif
 
-	LOG_INF("car_main_status: %d", car_main_status);
+	LOG_INF_RATELIMIT("car_main_status: %d", car_main_status);
 	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
 					    car_main_status);
 }
@@ -252,7 +252,7 @@ static void net_probe_logic(void)
 
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
-		LOG_INF("CCTV Service is ONLINE!");
+		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
 		LOG_ERR("CCTV Service is OFFLINE!!!");
@@ -261,7 +261,7 @@ static void net_probe_logic(void)
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
-		LOG_INF("BRIDGE Service is ONLINE!");
+		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
 		LOG_ERR("BRIDGE Service is OFFLINE!!!");

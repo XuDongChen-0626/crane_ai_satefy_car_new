@@ -115,7 +115,7 @@ static void process_mppt_logic(void)
 				mppt_read_results[READ_MPPT_CHARGE_STATUS]);
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  (uint16_t)status);
-			LOG_DBG("MPPT Charge Status = %d (Raw Reg: %04X)",
+	LOG_DBG_RATELIMIT("MPPT Charge Status = %d (Raw Reg: %04X)",
 			     (int)status, mppt_read_results[READ_MPPT_CHARGE_STATUS]);
 		} else {
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
@@ -191,7 +191,7 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 0);
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
 							  bms_read_results[READ_BATT_LEVEL]);
-			LOG_DBG("BMS read success, Battery = %d",
+	LOG_DBG_RATELIMIT("BMS read success, Battery = %d",
 			     bms_read_results[READ_BATT_LEVEL]);
 		} else {
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 1);
@@ -240,7 +240,7 @@ static void process_bms_logic(void)
 				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_VOLTAGE,
 							  bms_read_results[READ_TOTAL_VOLTAGE]);
-			LOG_DBG("BMS total voltage = %d",
+	LOG_DBG_RATELIMIT("BMS total voltage = %d",
 			     bms_read_results[READ_TOTAL_VOLTAGE]);
 		} else {
 			LOG_ERR("BMS total voltage read fail");
@@ -256,12 +256,12 @@ static void process_bms_logic(void)
 				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)(-val));
 				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 0);
-				LOG_DBG("BMS discharging, current = %d", abs_val);
+	LOG_DBG_RATELIMIT("BMS discharging, current = %d", abs_val);
 			} else {
 				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)val);
 				(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_CHARGING, 1);
-				LOG_DBG("BMS charging, current = %d", abs_val);
+	LOG_DBG_RATELIMIT("BMS charging, current = %d", abs_val);
 			}
 		} else {
 			LOG_ERR("BMS total current read fail");
@@ -296,4 +296,3 @@ void car_bms_mppt_start(void)
 			OSAL_PRIO_NORMAL, 0, K_NO_WAIT);
 	k_thread_name_set(&car_bms_mppt_thread_obj, "BmsReadTask");
 }
-

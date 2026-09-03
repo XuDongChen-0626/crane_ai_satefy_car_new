@@ -29,8 +29,6 @@ target_include_directories(app PRIVATE
 	src
 	component/uart_manage
 	component/am_modbus
-	component/nmea
-	component/log_manage
 	app/car_modbus
 	app/car_bms_mppt
 	app/car_gps
@@ -50,8 +48,6 @@ target_sources(app PRIVATE
 	component/uart_manage/fifo.c
 	component/uart_manage/lwrb.c
 	component/am_modbus/Modbus.c
-	component/nmea/nmea.c
-	component/log_manage/printf_redirect.c
 )
 
 target_link_libraries(app PRIVATE
