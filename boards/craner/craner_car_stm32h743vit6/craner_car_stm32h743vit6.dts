@@ -10,7 +10,7 @@
  *   usart6 (PC6/PC7, 115200) : laser rangefinder 1
  *   uart7  (PE8/PE7,  9600)  : BMS + MPPT Modbus RTU master bus
  *   uart8  (PE1/PE0,  9600)  : reserved
- * Ethernet RMII + LAN8742A (PC0 reset), QSPI W25Q128.
+ * Ethernet RMII + LAN8742A (PC0 reset), QSPI W25Q64.
  */
 
 /dts-v1/;
@@ -86,9 +86,8 @@
 
 /* MCUboot layout, identical to the other craner H743 boards:
  *   0x08000000..0x0801FFFF : MCUboot
- *   0x08020000..0x080DFFFF : slot0 (running image)
- *   0x080E0000..0x0819FFFF : slot1 (update image)
- *   0x081A0000..0x081BFFFF : scratch
+ *   0x08020000..0x080FFFFF : slot0 (mcuboot using move, running image)
+ *   0x08100000..0x081BFFFF : slot1 (update image)
  *   0x081C0000..0x081DFFFF : coredump partition (reserved)
  *   0x081E0000..0x081FFFFF : app storage (reserved)
  */
@@ -105,17 +104,12 @@
 
 		slot0_partition: partition@20000 {
 			label = "image-0";
-			reg = <0x00020000 0x000c0000>;
+			reg = <0x00020000 0x000e0000>;
 		};
 
-		slot1_partition: partition@e0000 {
+		slot1_partition: partition@100000 {
 			label = "image-1";
-			reg = <0x000e0000 0x000c0000>;
-		};
-
-		scratch_partition: partition@1a0000 {
-			label = "image-scratch";
-			reg = <0x001a0000 0x00020000>;
+			reg = <0x00100000 0x000c0000>;
 		};
 
 		coredump_partition: partition@1c0000 {
@@ -140,10 +134,10 @@
 	pinctrl-names = "default";
 	status = "okay";
 
-	w25q128: qspi-nor-flash@0 {
+	w25q64: qspi-nor-flash@0 {
 		compatible = "st,stm32-qspi-nor";
 		reg = <0>;
-		size = <DT_SIZE_M(16)>;
+		size = <DT_SIZE_M(8)>;
 		qspi-max-frequency = <40000000>;
 		spi-bus-width = <4>;
 		writeoc = "PP_1_1_4";

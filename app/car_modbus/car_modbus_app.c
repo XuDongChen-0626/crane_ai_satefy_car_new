@@ -82,7 +82,7 @@ static struct modbus_data_model_coil coil_table[] = {
 /* ------------------------------------------------------------------ */
 #define INPUT_ROW(_addr, _default_val) \
 	{ .name = "I" #_addr, .addr = (_addr), \
-	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RW }
+	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RO }
 
 static struct modbus_data_model_input input_register_table[] = {
 	INPUT_ROW(0U, 0U),   /* hardware version high */
