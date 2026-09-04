@@ -29,6 +29,7 @@
 		zephyr,settings-partition = &param_store_partition;
 		zephyr,console = &uart5;
 		zephyr,shell-uart = &uart5;
+		zephyr,dtcm = &dtcm;
 	};
 
 	aliases {
@@ -292,4 +293,3 @@
 		reset-deassertion-timeout-ms = <100>;
 	};
 };
-

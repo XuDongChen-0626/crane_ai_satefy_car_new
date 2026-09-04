@@ -12,6 +12,7 @@
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/linker/section_tags.h>
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_uart, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -22,20 +23,20 @@ LOG_MODULE_REGISTER(car_uart, CONFIG_LOG_DEFAULT_LEVEL);
 #define DMA_BUFFER
 #endif
 
-static uint8_t usart6_recv_buff[256U] DMA_BUFFER;
-static uint8_t usart6_send_buff[256U] DMA_BUFFER;
-static uint8_t usart6_send_fifo_buff[256U] DMA_BUFFER;
-static uint8_t usart6_process_buff[1024U] DMA_BUFFER;
+static uint8_t usart6_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart6_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart6_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart6_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
 
-static uint8_t usart2_recv_buff[256U] DMA_BUFFER;
-static uint8_t usart2_send_buff[256U] DMA_BUFFER;
-static uint8_t usart2_send_fifo_buff[256U] DMA_BUFFER;
-static uint8_t usart2_process_buff[1024U] DMA_BUFFER;
+static uint8_t usart2_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart2_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart2_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart2_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
 
-static uint8_t usart3_recv_buff[256U] DMA_BUFFER;
-static uint8_t usart3_send_buff[256U] DMA_BUFFER;
-static uint8_t usart3_send_fifo_buff[256U] DMA_BUFFER;
-static uint8_t usart3_process_buff[1024U] DMA_BUFFER;
+static uint8_t usart3_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart3_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart3_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart3_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
 
 static const uart_inferface_t uart_manage_table[] = {
 	{
@@ -109,4 +110,3 @@ void init_uart_manage(void)
 		LOG_INF("uart_manage init %s ok", uart_manage_table[i].name);
 	}
 }
-

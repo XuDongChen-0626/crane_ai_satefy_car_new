@@ -7,6 +7,7 @@
  */
 #include <zephyr/app_version.h>
 #include <zephyr/init.h>
+#include <zephyr/linker/section_tags.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 
@@ -34,7 +35,7 @@ LOG_MODULE_REGISTER(car_modbus_app, CONFIG_LOG_DEFAULT_LEVEL);
 	{ .name = "C" #_addr, .addr = (_addr), \
 	  .default_value = (_default_on), .flags = MODBUS_REG_ACCESS_RW }
 
-static struct modbus_data_model_coil coil_table[] = {
+static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(0U, false),  /* reboot command */
 	COIL_ROW(1U, false),  /* 3V3 power command (0 = on) */
 	COIL_ROW(2U, false),  /* 5V power command */
@@ -84,7 +85,7 @@ static struct modbus_data_model_coil coil_table[] = {
 	{ .name = "I" #_addr, .addr = (_addr), \
 	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RO }
 
-static struct modbus_data_model_input input_register_table[] = {
+static struct modbus_data_model_input input_register_table[] __dtcm_data_section = {
 	INPUT_ROW(0U, 0U),   /* hardware version high */
 	INPUT_ROW(1U, 0U),   /* hardware version low */
 	INPUT_ROW(2U, 0U),   /* software version high */
@@ -144,7 +145,7 @@ static struct modbus_data_model_input input_register_table[] = {
 	{ .name = "H" #_addr, .addr = (_addr), \
 	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RW }
 
-static struct modbus_data_model_holding holding_register_table[] = {
+static struct modbus_data_model_holding holding_register_table[] __dtcm_data_section = {
 	HOLDING_ROW(0U, 0U),
 	HOLDING_ROW(1U, 0U),
 	HOLDING_ROW(2U, 0U),

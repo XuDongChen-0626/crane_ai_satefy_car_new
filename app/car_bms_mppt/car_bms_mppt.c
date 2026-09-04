@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/linker/section_tags.h>
 
 #include "Modbus.h"
 #include "osal_zephyr.h"
@@ -39,8 +40,8 @@ typedef enum {
 	MPPT_CHARGE_STATUS_NA = 3
 } MpptChargeStatus_t;
 
-static uint16_t bms_read_results[READ_MSG_COUNT] = {0};
-static uint16_t mppt_read_results[READ_MPPT_MSG_COUNT] = {0};
+static uint16_t bms_read_results[READ_MSG_COUNT] __dtcm_noinit_section;
+static uint16_t mppt_read_results[READ_MPPT_MSG_COUNT] __dtcm_noinit_section;
 
 static modbus_t bms_read_telegrams[READ_MSG_COUNT] = {
 	[READ_BATT_LEVEL] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
@@ -67,8 +68,8 @@ static modbus_t mppt_read_telegrams[READ_MPPT_MSG_COUNT] = {
 				     .u16reg = &mppt_read_results[READ_MPPT_CHARGE_STATUS]},
 };
 
-static uint16_t discharge_samples[BMS_SAMPLE_BUFFER_SIZE];
-static uint16_t charge_samples[BMS_SAMPLE_BUFFER_SIZE];
+static uint16_t discharge_samples[BMS_SAMPLE_BUFFER_SIZE] __dtcm_noinit_section;
+static uint16_t charge_samples[BMS_SAMPLE_BUFFER_SIZE] __dtcm_noinit_section;
 static uint8_t discharge_idx;
 static uint8_t discharge_count;
 static uint8_t charge_idx;

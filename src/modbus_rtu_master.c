@@ -10,6 +10,7 @@
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/linker/section_tags.h>
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_modbus_master, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -21,7 +22,7 @@ static modbus_uart_t modbus_uart7 = {
 };
 
 modbusHandler_t bms_mppt_master;
-uint16_t modbus_master_buf[128] = {0};
+uint16_t modbus_master_buf[128] __dtcm_noinit_section;
 
 void init_modbus_master(void)
 {
@@ -41,4 +42,3 @@ void init_modbus_master(void)
 
 	LOG_INF("modbus RTU master (BMS+MPPT) initialized on uart7");
 }
-
