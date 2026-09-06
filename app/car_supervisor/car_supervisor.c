@@ -20,8 +20,13 @@
 #include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
+#include "offline_log_service.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
+
+static bool cctv_online;
+static bool bridge_online;
+static uint16_t last_reported_status = 1U;
 
 
 /* ------------------------------------------------------------------ */
@@ -72,6 +77,28 @@ static void process_sys_monitor_logic(void)
 		car_main_status = 1U;
 	}
 #endif
+
+	if (car_main_status != last_reported_status) {
+		last_reported_status = car_main_status;
+		if (car_main_status == 2U) {
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"system entered sleep state");
+		} else if (car_main_status == 3U) {
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_SYSTEM,
+				OFFLINE_LOG_LEVEL_WRN,
+				"system status error bms=%d mppt=%d "
+				"laser1=%d laser2=%d cctv=%d bridge=%d",
+				(int)err_bms, (int)err_mppt,
+				(int)err_laser1, (int)err_laser2,
+				(int)err_cctv, (int)err_bridge);
+		} else {
+			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
+						OFFLINE_LOG_LEVEL_INF,
+						"system status normal");
+		}
+	}
 
 	LOG_INF_RATELIMIT("car_main_status: %d", car_main_status);
 	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
@@ -124,6 +151,10 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_REBOOT, &reboot_cmd);
 	if (reboot_cmd == 1U) {
 		LOG_INF("[SYS] Reboot command received, reset in 1 s...");
+		(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
+					OFFLINE_LOG_LEVEL_WRN,
+					"reboot command received from host");
+		(void)offline_log_sync();
 		(void)modbus_data_model_write_coil(COIL_REG_CMD_REBOOT, 0);
 		k_msleep(1000);
 		sys_reboot(SYS_REBOOT_COLD);
@@ -136,6 +167,10 @@ static void power_control_logic(void)
 	if (sleep_cmd == 1U) {
 		if (sleep_status == 0U) {
 			LOG_INF("Enter SLEEP Mode: all peripherals OFF");
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"entering sleep mode, all "
+						"power rails off");
 			set_3v3_power(false);
 			set_5v_power(false);
 			set_laser_power(false);
@@ -151,6 +186,9 @@ static void power_control_logic(void)
 
 	if (sleep_cmd == 0U && sleep_status == 1U) {
 		LOG_INF("Exit SLEEP Mode");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"exiting sleep mode, power rails on");
 		set_3v3_power(true);
 		set_5v_power(true);
 		set_laser_power(true);
@@ -165,9 +203,15 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_3V3, &status);
 	if (cmd == 0U && status == 1U) {
 		LOG_INF("3.3V Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"3v3 rail on");
 		set_3v3_power(true);
 	} else if (cmd == 1U && status == 0U) {
 		LOG_INF("3.3V Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"3v3 rail off");
 		set_3v3_power(false);
 	}
 
@@ -175,9 +219,15 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_5V, &status);
 	if (cmd == 0U && status == 1U) {
 		LOG_INF("5V Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"5v rail on");
 		set_5v_power(true);
 	} else if (cmd == 1U && status == 0U) {
 		LOG_INF("5V Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"5v rail off");
 		set_5v_power(false);
 	}
 
@@ -185,9 +235,15 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER, &status);
 	if (cmd == 0U && status == 1U) {
 		LOG_INF("LASER Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"laser power rail on");
 		set_laser_power(true);
 	} else if (cmd == 1U && status == 0U) {
 		LOG_INF("LASER Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"laser power rail off");
 		set_laser_power(false);
 	}
 
@@ -195,9 +251,15 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_4G, &status);
 	if (cmd == 0U && status == 1U) {
 		LOG_INF("4G Module Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"4g module power on");
 		set_4g_power(true);
 	} else if (cmd == 1U && status == 0U) {
 		LOG_INF("4G Module Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"4g module power off");
 		set_4g_power(false);
 	}
 
@@ -252,18 +314,46 @@ static void net_probe_logic(void)
 
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
+		if (!cctv_online) {
+			cctv_online = true;
+			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+						OFFLINE_LOG_LEVEL_INF,
+						"CCTV online ip=%s", IP_ADDR_CCTV);
+		}
 		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
+		if (cctv_online) {
+			cctv_online = false;
+			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+						OFFLINE_LOG_LEVEL_WRN,
+						"CCTV offline reason=tcp "
+						"connect timeout ip=%s port=%u",
+						IP_ADDR_CCTV, CCTV_PORT);
+		}
 		LOG_ERR("CCTV Service is OFFLINE!!!");
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
+		if (!bridge_online) {
+			bridge_online = true;
+			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+						OFFLINE_LOG_LEVEL_INF,
+						"bridge online ip=%s", IP_ADDR_BRIDGE);
+		}
 		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
+		if (bridge_online) {
+			bridge_online = false;
+			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+						OFFLINE_LOG_LEVEL_WRN,
+						"bridge offline reason=tcp "
+						"connect timeout ip=%s port=%u",
+						IP_ADDR_BRIDGE, BRIDGE_PORT);
+		}
 		LOG_ERR("BRIDGE Service is OFFLINE!!!");
 	}
 #endif

@@ -1,0 +1,1293 @@
+/*
+ * offline_log_sd.c - SD card mount/writer for the offline event log.
+ *
+ * File layout on the FAT32 SD card:
+ *
+ *   /SD:/olog/pending/pending_boot_000001.log     (no trusted time yet)
+ *   /SD:/olog/2026-09-05/events_2026-09-05_16-20-33_000001.log
+ *
+ * Design rules inherited from the craner_encoder_hub_ulog project:
+ *  - All SD I/O happens in one low-priority writer thread; business threads
+ *    only enqueue into a RAM message queue (drop-oldest on overflow).
+ *  - Every record is fsync()ed right away because event volume is low and
+ *    the content is safety-relevant.
+ *  - When a trusted time source appears the pending file is renamed into the
+ *    date directory; after that, daily files are created lazily.
+ *  - Date directories older than OFFLINE_LOG_RETENTION_DAYS are removed and
+ *    a total-size cap (OFFLINE_LOG_MAX_TOTAL_KB) protects the SD card.
+ */
+
+#include "offline_log_internal.h"
+
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/fs/fs.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/storage/disk_access.h>
+#include <zephyr/sys/util.h>
+
+#include <zephyr/app_version.h>
+
+#if defined(CONFIG_DEVICE_IDENTITY_SERVICE)
+#include "device_identity_service.h"
+#endif
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+#include "time_manager_service.h"
+#endif
+#if defined(CONFIG_MCUBOOT_IMG_MANAGER)
+#include <zephyr/dfu/mcuboot.h>
+#endif
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+LOG_MODULE_REGISTER(offline_log_sd, CONFIG_LOG_DEFAULT_LEVEL);
+
+#define OL_QUEUE_SIZE    CONFIG_OFFLINE_LOG_QUEUE_SIZE
+#define OL_MSG_MAX       CONFIG_OFFLINE_LOG_MSG_MAX
+#define OL_MAX_FILE_BYTES ((uint64_t)CONFIG_OFFLINE_LOG_MAX_FILE_KB * 1024U)
+#define OL_MAX_TOTAL_BYTES ((uint64_t)CONFIG_OFFLINE_LOG_MAX_TOTAL_KB * 1024U)
+#define OL_RETENTION_DAYS CONFIG_OFFLINE_LOG_RETENTION_DAYS
+#define OL_FREE_MIN_KB CONFIG_OFFLINE_LOG_FREE_SPACE_MIN_KB
+#define OL_FREE_MIN_PERCENT CONFIG_OFFLINE_LOG_FREE_SPACE_MIN_PERCENT
+#define OL_CLEANUP_MAX_DIRS CONFIG_OFFLINE_LOG_CLEANUP_MAX_DIRS
+#define OL_CLEANUP_INTERVAL_S 3600U
+#define OL_SPACE_CHECK_INTERVAL_S 300U
+
+#if defined(CONFIG_TIME_LOCAL_FORMAT)
+#define OL_TZ_OFFSET_MINUTES CONFIG_TIME_LOCAL_TIMEZONE_OFFSET_MINUTES
+#else
+#define OL_TZ_OFFSET_MINUTES 0
+#endif
+
+/* One queued record (timestamp is added by the writer). */
+struct offline_log_record {
+	uint8_t level;
+	uint8_t category;
+	char text[OL_MSG_MAX];
+};
+
+K_MSGQ_DEFINE(ol_msgq, sizeof(struct offline_log_record), OL_QUEUE_SIZE, 4);
+
+/* fstab entry declared in the board DTS (node label sd_mp). */
+FS_FSTAB_DECLARE_ENTRY(DT_NODELABEL(sd_mp));
+static struct fs_mount_t *sd_mount = &FS_FSTAB_ENTRY(DT_NODELABEL(sd_mp));
+
+static bool card_mounted;
+static bool file_open;
+static bool pending_mode;    /* current file is under /olog/pending/ */
+static bool time_trusted;
+static uint32_t current_day_tag; /* YYYYMMDD of the open dated file */
+static uint32_t boot_seq;        /* pending boot sequence */
+static uint32_t day_seq;         /* sequence of the open dated file */
+static char current_path[160];
+static struct fs_file_t log_file;
+
+static volatile uint32_t dropped_records;
+static uint64_t total_bytes_written;
+static uint64_t current_file_bytes;
+static uint32_t dirs_removed;
+static uint32_t last_cleanup_day;
+static uint32_t cleanup_tick_s;
+static uint32_t space_check_tick_s;
+static bool boot_confirm_logged;
+static bool orphan_migrated;
+
+static K_MUTEX_DEFINE(sd_lock);
+
+/* ------------------------------------------------------------------ */
+/* small filesystem helpers                                            */
+/* ------------------------------------------------------------------ */
+
+static int ensure_dir(const char *path)
+{
+	int rc = fs_mkdir(path);
+
+	if (rc == 0 || rc == -EEXIST) {
+		return 0;
+	}
+	return rc;
+}
+
+static int ensure_dirs(void)
+{
+	char path[160];
+	int rc;
+
+	rc = snprintf(path, sizeof(path), "%s%s",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
+		return -ENAMETOOLONG;
+	}
+	rc = ensure_dir(path);
+	if (rc != 0) {
+		return rc;
+	}
+
+	rc = snprintf(path, sizeof(path), "%s%s/pending",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
+		return -ENAMETOOLONG;
+	}
+	return ensure_dir(path);
+}
+
+static uint32_t find_next_pending_seq(void)
+{
+	char path[160];
+	struct fs_dir_t dir;
+	uint32_t seq = 1U;
+	int rc;
+
+	rc = snprintf(path, sizeof(path), "%s%s/pending",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
+		return 1U;
+	}
+
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, path) != 0) {
+		return 1U;
+	}
+
+	for (;;) {
+		struct fs_dirent ent;
+		uint32_t n;
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (sscanf(ent.name, "pending_boot_%u.log", &n) == 1 &&
+		    n >= seq) {
+			seq = n + 1U;
+		}
+	}
+	(void)fs_closedir(&dir);
+	return seq;
+}
+
+static uint32_t find_next_day_seq(const char *day_dir)
+{
+	struct fs_dir_t dir;
+	uint32_t seq = 1U;
+
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, day_dir) != 0) {
+		return 1U;
+	}
+
+	for (;;) {
+		struct fs_dirent ent;
+		uint32_t n;
+		const char *us;
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (strncmp(ent.name, "events_", 7) == 0) {
+			us = strrchr(ent.name, '_');
+			if (us != NULL &&
+			    sscanf(us + 1, "%u.log", &n) == 1 && n >= seq) {
+				seq = n + 1U;
+			}
+		}
+	}
+	(void)fs_closedir(&dir);
+	return seq;
+}
+
+/* ------------------------------------------------------------------ */
+/* date/time helpers                                                   */
+/* ------------------------------------------------------------------ */
+
+static int64_t days_from_civil(int y, int m, int d)
+{
+	int64_t era, yoe, doy, doe;
+
+	y -= (m <= 2) ? 1 : 0;
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe - 719468;
+}
+
+static void utc_ms_to_local_tm(int64_t utc_ms, struct tm *out)
+{
+	time_t local_s = (time_t)((utc_ms / 1000) +
+		((int64_t)OL_TZ_OFFSET_MINUTES * 60));
+
+	(void)gmtime_r(&local_s, out);
+}
+
+static void format_date_tag(const struct tm *tm, char *buf, size_t len)
+{
+	(void)snprintf(buf, len, "%04d-%02d-%02d",
+		       tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday);
+}
+
+static void format_time_tag(const struct tm *tm, char *buf, size_t len)
+{
+	(void)snprintf(buf, len, "%02d-%02d-%02d",
+		       tm->tm_hour, tm->tm_min, tm->tm_sec);
+}
+
+static uint32_t compute_day_tag(const struct tm *tm)
+{
+	return (uint32_t)(tm->tm_year + 1900) * 10000U +
+	       (uint32_t)(tm->tm_mon + 1) * 100U +
+	       (uint32_t)tm->tm_mday;
+}
+
+/* Strict YYYY-MM-DD check. Returns true and day-number for valid names. */
+static bool parse_date_dir(const char *name, int64_t *day_num)
+{
+	int y, m, d;
+	unsigned int consumed;
+
+	if (strlen(name) != 10U || name[4] != '-' || name[7] != '-') {
+		return false;
+	}
+	if (sscanf(name, "%4d-%2d-%2d%n", &y, &m, &d, &consumed) != 3 ||
+	    consumed != 10U) {
+		return false;
+	}
+	if (y < 2000 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) {
+		return false;
+	}
+	*day_num = days_from_civil(y, m, d);
+	return true;
+}
+
+static int format_time_prefix(char *buf, size_t len)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	int64_t utc_ms;
+	char base[40];
+
+	if (time_trusted && time_manager_get_utc_ms(&utc_ms) == 0) {
+		int rc;
+
+		rc = time_manager_format_local_iso8601_from_utc_ms(
+			utc_ms, base, sizeof(base));
+		if (rc == 0 && strlen(base) >= 20U) {
+			/* Insert ".mmm" between seconds and timezone sign. */
+			unsigned int ms = (unsigned int)(utc_ms % 1000);
+			int n = snprintf(buf, len, "[%.19s.%03u%s] ",
+					 base, ms, &base[19]);
+			return (n > 0 && (size_t)n < len) ? 0 : -ENOMEM;
+		}
+	}
+#endif
+	{
+		int n = snprintf(buf, len, "[uptime %" PRIu32 " ms] ",
+				 k_uptime_get_32());
+		return (n > 0 && (size_t)n < len) ? 0 : -ENOMEM;
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* file open/close/migrate                                             */
+/* ------------------------------------------------------------------ */
+
+static int write_header_to_open_file(const char *path)
+{
+	char hdr[256];
+	int n = 0;
+
+	n += snprintf(&hdr[n], sizeof(hdr) - (size_t)n,
+		      "# offline log v1 boot_ms=%" PRIu32 "\n",
+		      k_uptime_get_32());
+#if defined(CONFIG_DEVICE_IDENTITY_SERVICE)
+	{
+		const struct device_identity *id = device_identity_get_info();
+
+		if (id != NULL) {
+			n += snprintf(&hdr[n], sizeof(hdr) - (size_t)n,
+				      "# device product=%s model=%s host=%s "
+				      "uid=%s short=%s\n",
+				      id->product, id->model, id->hostname,
+				      id->hardware_uid, id->short_id);
+		}
+	}
+#endif
+	n += snprintf(&hdr[n], sizeof(hdr) - (size_t)n,
+		      "# fw app=%d.%d.%d board=%s\n",
+		      APP_VERSION_MAJOR, APP_VERSION_MINOR,
+		      APP_PATCHLEVEL, CONFIG_BOARD);
+
+	if (n <= 0 || (size_t)n >= sizeof(hdr)) {
+		return -ENOMEM;
+	}
+	if (fs_write(&log_file, hdr, (size_t)n) != (ssize_t)n) {
+		return -EIO;
+	}
+	total_bytes_written += (uint64_t)n;
+	current_file_bytes += (uint64_t)n;
+	return 0;
+}
+
+static int open_pending_log(void)
+{
+	char dir[128];
+	char path[160];
+	int rc;
+
+	rc = snprintf(dir, sizeof(dir), "%s%s/pending",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(dir)) {
+		return -ENAMETOOLONG;
+	}
+	rc = ensure_dir(dir);
+	if (rc != 0) {
+		return rc;
+	}
+
+	if (boot_seq == 0U) {
+		boot_seq = find_next_pending_seq();
+	}
+	rc = snprintf(path, sizeof(path), "%s/pending_boot_%06u.log",
+		      dir, boot_seq);
+	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
+		return -ENAMETOOLONG;
+	}
+
+	fs_file_t_init(&log_file);
+	rc = fs_open(&log_file, path, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
+	if (rc != 0) {
+		return rc;
+	}
+	file_open = true;
+	pending_mode = true;
+	current_file_bytes = 0U;
+	(void)snprintf(current_path, sizeof(current_path), "%s", path);
+
+	rc = write_header_to_open_file(path);
+	if (rc != 0) {
+		(void)fs_close(&log_file);
+		file_open = false;
+		(void)fs_unlink(path);
+		return rc;
+	}
+	return 0;
+}
+
+static void write_time_sync_banner(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	char line[192];
+	int64_t utc_ms;
+	int n;
+
+	if (time_manager_get_utc_ms(&utc_ms) != 0) {
+		return;
+	}
+	n = snprintf(line, sizeof(line),
+		     "--- TIME_SYNC established unix_ms=%" PRId64
+		     " source=%s ---\n",
+		     utc_ms,
+		     time_manager_source_name(time_manager_get_active_source()));
+	if (n > 0 && (size_t)n < sizeof(line)) {
+		if (fs_write(&log_file, line, (size_t)n) == (ssize_t)n) {
+			total_bytes_written += (uint64_t)n;
+			current_file_bytes += (uint64_t)n;
+		}
+	}
+#endif
+	(void)fs_sync(&log_file);
+}
+
+static int open_dated_log(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	char date_tag[16];
+	char time_tag[16];
+	char day_dir[128];
+	char path[176];
+	struct tm tm;
+	int64_t utc_ms;
+	uint32_t seq;
+	int rc;
+
+	if (time_manager_get_utc_ms(&utc_ms) != 0) {
+		return -ENODATA;
+	}
+	utc_ms_to_local_tm(utc_ms, &tm);
+	format_date_tag(&tm, date_tag, sizeof(date_tag));
+	format_time_tag(&tm, time_tag, sizeof(time_tag));
+
+	rc = snprintf(day_dir, sizeof(day_dir), "%s%s/%s",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
+		      date_tag);
+	if (rc <= 0 || (size_t)rc >= sizeof(day_dir)) {
+		return -ENAMETOOLONG;
+	}
+	rc = ensure_dir(day_dir);
+	if (rc != 0) {
+		return rc;
+	}
+
+	seq = find_next_day_seq(day_dir);
+	rc = snprintf(path, sizeof(path), "%s/events_%s_%s_%06u.log",
+		      day_dir, date_tag, time_tag, seq);
+	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
+		return -ENAMETOOLONG;
+	}
+
+	fs_file_t_init(&log_file);
+	rc = fs_open(&log_file, path, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
+	if (rc != 0) {
+		return rc;
+	}
+	file_open = true;
+	pending_mode = false;
+	time_trusted = true;
+	current_day_tag = compute_day_tag(&tm);
+	day_seq = seq;
+	current_file_bytes = 0U;
+	(void)snprintf(current_path, sizeof(current_path), "%s", path);
+
+	rc = write_header_to_open_file(path);
+	if (rc != 0) {
+		(void)fs_close(&log_file);
+		file_open = false;
+		(void)fs_unlink(path);
+		return rc;
+	}
+	write_time_sync_banner();
+	return 0;
+#else
+	return -ENOTSUP;
+#endif
+}
+
+static int migrate_pending_to_dated(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	char date_tag[16];
+	char time_tag[16];
+	char day_dir[128];
+	char new_path[176];
+	struct tm tm;
+	int64_t utc_ms;
+	uint32_t seq;
+	int rc;
+
+	if (!file_open || !pending_mode ||
+	    time_manager_get_utc_ms(&utc_ms) != 0) {
+		return 0;
+	}
+	utc_ms_to_local_tm(utc_ms, &tm);
+	format_date_tag(&tm, date_tag, sizeof(date_tag));
+	format_time_tag(&tm, time_tag, sizeof(time_tag));
+
+	write_time_sync_banner();
+	(void)fs_close(&log_file);
+	file_open = false;
+
+	rc = snprintf(day_dir, sizeof(day_dir), "%s%s/%s",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
+		      date_tag);
+	if (rc <= 0 || (size_t)rc >= sizeof(day_dir)) {
+		return -ENAMETOOLONG;
+	}
+	rc = ensure_dir(day_dir);
+	if (rc != 0) {
+		return rc;
+	}
+
+	seq = find_next_day_seq(day_dir);
+	rc = snprintf(new_path, sizeof(new_path), "%s/events_%s_%s_%06u.log",
+		      day_dir, date_tag, time_tag, seq);
+	if (rc <= 0 || (size_t)rc >= sizeof(new_path)) {
+		return -ENAMETOOLONG;
+	}
+
+	rc = fs_rename(current_path, new_path);
+	if (rc != 0) {
+		LOG_ERR("olog rename %s -> %s failed: %d",
+			current_path, new_path, rc);
+		return rc;
+	}
+
+	time_trusted = true;
+	current_day_tag = compute_day_tag(&tm);
+	pending_mode = false;
+	current_path[0] = '\0';
+	LOG_INF("olog: pending log migrated to %s", new_path);
+	return 0;
+#else
+	return 0;
+#endif
+}
+
+/*
+ * A previous boot may have left pending_boot_*.log files when the device
+ * rebooted before any trusted time source was available. Once we have
+ * trusted time, rename every remaining pending file into today's dated
+ * directory so the early-boot events are not lost.
+ */
+static void migrate_orphan_pending_locked(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	char pending_dir[128];
+	char day_dir[128];
+	char date_tag[16];
+	char time_tag[16];
+	struct fs_dir_t dir;
+	struct tm tm;
+	int64_t utc_ms;
+	int rc;
+
+	if (!time_trusted || time_manager_get_utc_ms(&utc_ms) != 0) {
+		return;
+	}
+
+	rc = snprintf(pending_dir, sizeof(pending_dir), "%s%s/pending",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(pending_dir)) {
+		return;
+	}
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, pending_dir) != 0) {
+		return;
+	}
+
+	utc_ms_to_local_tm(utc_ms, &tm);
+	format_date_tag(&tm, date_tag, sizeof(date_tag));
+	format_time_tag(&tm, time_tag, sizeof(time_tag));
+	rc = snprintf(day_dir, sizeof(day_dir), "%s%s/%s",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
+		      date_tag);
+	if (rc <= 0 || (size_t)rc >= sizeof(day_dir)) {
+		(void)fs_closedir(&dir);
+		return;
+	}
+	if (ensure_dir(day_dir) != 0) {
+		(void)fs_closedir(&dir);
+		return;
+	}
+
+	for (;;) {
+		struct fs_dirent ent;
+		char old_path[176];
+		char new_path[192];
+		uint32_t seq;
+		uint32_t n;
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (sscanf(ent.name, "pending_boot_%u.log", &n) != 1) {
+			continue;
+		}
+		(void)snprintf(old_path, sizeof(old_path), "%s/%s",
+			       pending_dir, ent.name);
+		seq = find_next_day_seq(day_dir);
+		(void)snprintf(new_path, sizeof(new_path),
+			       "%s/events_%s_%s_%06u.log",
+			       day_dir, date_tag, time_tag, seq);
+		if (fs_rename(old_path, new_path) == 0) {
+			LOG_INF("olog: migrated orphan pending %s -> %s",
+				old_path, new_path);
+		}
+	}
+	(void)fs_closedir(&dir);
+#endif
+}
+
+static void close_log_file(void)
+{
+	if (file_open) {
+		(void)fs_sync(&log_file);
+		(void)fs_close(&log_file);
+	}
+	file_open = false;
+	pending_mode = false;
+	current_path[0] = '\0';
+}
+
+/* ------------------------------------------------------------------ */
+/* record writing                                                      */
+/* ------------------------------------------------------------------ */
+
+static int write_record_locked(const struct offline_log_record *rec)
+{
+	char prefix[48];
+	char line[OL_MSG_MAX + 96];
+	ssize_t wr;
+	int n;
+
+	if (!card_mounted) {
+		return -ENODEV;
+	}
+	if (!file_open) {
+		int rc = time_trusted ? open_dated_log() : open_pending_log();
+
+		if (rc != 0) {
+			return rc;
+		}
+	}
+
+	(void)format_time_prefix(prefix, sizeof(prefix));
+	n = snprintf(line, sizeof(line), "%s<%s> [%s] %s\n", prefix,
+		     offline_log_level_name((enum offline_log_level)rec->level),
+		     offline_log_category_name(
+			     (enum offline_log_category)rec->category),
+		     rec->text);
+	if (n <= 0 || (size_t)n >= sizeof(line)) {
+		return -ENOMEM;
+	}
+
+	wr = fs_write(&log_file, line, (size_t)n);
+	if (wr != (ssize_t)n) {
+		return -EIO;
+	}
+	total_bytes_written += (uint64_t)n;
+	current_file_bytes += (uint64_t)n;
+
+	if (fs_sync(&log_file) != 0) {
+		return -EIO;
+	}
+
+	if (current_file_bytes >= OL_MAX_FILE_BYTES) {
+		/* Close; the next record lazily opens a new daily file. */
+		close_log_file();
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* retention / size cleanup                                            */
+/* ------------------------------------------------------------------ */
+
+static uint64_t dir_total_size_locked(const char *dir_path)
+{
+	struct fs_dir_t dir;
+	uint64_t total = 0U;
+
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, dir_path) != 0) {
+		return 0U;
+	}
+	for (;;) {
+		struct fs_dirent ent;
+		char sub[192];
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) {
+			continue;
+		}
+		(void)snprintf(sub, sizeof(sub), "%s/%s", dir_path, ent.name);
+		if (ent.type == FS_DIR_ENTRY_DIR) {
+			total += dir_total_size_locked(sub);
+		} else {
+			total += (uint64_t)ent.size;
+		}
+	}
+	(void)fs_closedir(&dir);
+	return total;
+}
+
+static int delete_dir_recursive_locked(const char *path)
+{
+	struct fs_dir_t dir;
+	int rc;
+
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, path) != 0) {
+		return fs_unlink(path);
+	}
+	rc = 0;
+	for (;;) {
+		struct fs_dirent ent;
+		char sub[192];
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) {
+			continue;
+		}
+		(void)snprintf(sub, sizeof(sub), "%s/%s", path, ent.name);
+		if (ent.type == FS_DIR_ENTRY_DIR) {
+			rc = delete_dir_recursive_locked(sub);
+		} else {
+			rc = fs_unlink(sub);
+		}
+		if (rc != 0) {
+			break;
+		}
+	}
+	(void)fs_closedir(&dir);
+	if (rc == 0) {
+		rc = fs_unlink(path);
+	}
+	return rc;
+}
+
+struct ol_date_dir {
+	char name[16];
+	int64_t day_num;
+	uint64_t size;
+};
+
+static int collect_date_dirs_locked(const char *root,
+				    struct ol_date_dir *dirs,
+				    size_t max, size_t *count)
+{
+	struct fs_dir_t dir;
+	size_t n = 0U;
+
+	fs_dir_t_init(&dir);
+	if (fs_opendir(&dir, root) != 0) {
+		*count = 0U;
+		return 0;
+	}
+	for (;;) {
+		struct fs_dirent ent;
+		char full[176];
+		int64_t day_num;
+
+		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
+			break;
+		}
+		if (ent.type != FS_DIR_ENTRY_DIR ||
+		    !parse_date_dir(ent.name, &day_num) || n >= max) {
+			continue;
+		}
+		(void)snprintf(full, sizeof(full), "%s/%s", root, ent.name);
+		(void)snprintf(dirs[n].name, sizeof(dirs[n].name), "%s",
+			       ent.name);
+		dirs[n].day_num = day_num;
+		dirs[n].size = dir_total_size_locked(full);
+		n++;
+	}
+	(void)fs_closedir(&dir);
+	*count = n;
+	return 0;
+}
+
+static void sort_date_dirs(struct ol_date_dir *dirs, size_t count)
+{
+	for (size_t i = 1U; i < count; i++) {
+		struct ol_date_dir key = dirs[i];
+		size_t j = i;
+
+		while (j > 0U && strcmp(dirs[j - 1U].name, key.name) > 0) {
+			dirs[j] = dirs[j - 1U];
+			j--;
+		}
+		dirs[j] = key;
+	}
+}
+
+/* Returns free/total space in KB through fs_statvfs. */
+static int sd_space_kb(uint64_t *free_kb, uint64_t *total_kb)
+{
+	struct fs_statvfs st;
+	uint64_t frsize;
+
+	if (free_kb == NULL || total_kb == NULL) {
+		return -EINVAL;
+	}
+	if (fs_statvfs(sd_mount->mnt_point, &st) != 0) {
+		return -EIO;
+	}
+	frsize = st.f_frsize != 0U ? (uint64_t)st.f_frsize :
+				     (uint64_t)st.f_bsize;
+	*total_kb = ((uint64_t)st.f_blocks * frsize) / 1024U;
+	*free_kb = ((uint64_t)st.f_bfree * frsize) / 1024U;
+	return 0;
+}
+
+/* Space floor below which cleanup deletes old logs:
+ * max(absolute KB, percent of total capacity). */
+static uint64_t space_floor_kb(uint64_t total_kb)
+{
+	uint64_t percent_kb = ((uint64_t)OL_FREE_MIN_PERCENT * total_kb) / 100U;
+
+	return percent_kb > (uint64_t)OL_FREE_MIN_KB ?
+	       percent_kb : (uint64_t)OL_FREE_MIN_KB;
+}
+
+/* Record a deletion in the offline log itself (queued, never blocks). */
+static void log_cleanup_delete(const char *date_dir, const char *reason,
+			       uint64_t size_kb)
+{
+	char text[192];
+
+	(void)snprintf(text, sizeof(text),
+		       "offline log cleanup removed date_dir=%s reason=%s "
+		       "bytes_kb=%llu",
+		       date_dir, reason, (unsigned long long)size_kb);
+	(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+				     OFFLINE_LOG_LEVEL_INF, text);
+}
+
+/* Delete one date dir and log the result. Returns 0 on success. */
+static int delete_one_date_dir_locked(const char *root,
+				      const struct ol_date_dir *d,
+				      const char *reason)
+{
+	char full[176];
+	int rc;
+
+	(void)snprintf(full, sizeof(full), "%s/%s", root, d->name);
+	rc = delete_dir_recursive_locked(full);
+	if (rc == 0) {
+		dirs_removed++;
+		LOG_WRN("olog: %s cleanup removed %s", reason, full);
+		log_cleanup_delete(d->name, reason, d->size / 1024U);
+	} else {
+		LOG_ERR("olog: %s cleanup failed to remove %s: %d",
+			reason, full, rc);
+		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+					     OFFLINE_LOG_LEVEL_ERR, full);
+	}
+	return rc;
+}
+
+static int cleanup_locked(void)
+{
+	char root[160];
+	struct ol_date_dir dirs[64];
+	size_t count = 0U;
+	size_t removed = 0U;
+	uint64_t total = 0U;
+	uint64_t free_kb = 0U;
+	uint64_t total_kb = 0U;
+	int rc;
+
+	rc = snprintf(root, sizeof(root), "%s%s",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(root)) {
+		return -ENAMETOOLONG;
+	}
+	if (ensure_dir(root) != 0) {
+		return -ENODEV;
+	}
+
+	/* 1) retention by day count (only when we know "today") */
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	if (time_trusted) {
+		struct tm tm;
+		int64_t utc_ms;
+		char today_tag[16];
+		int64_t today_num = -1;
+
+		if (time_manager_get_utc_ms(&utc_ms) == 0) {
+			utc_ms_to_local_tm(utc_ms, &tm);
+			(void)snprintf(today_tag, sizeof(today_tag),
+				       "%04d-%02d-%02d",
+				       tm.tm_year + 1900, tm.tm_mon + 1,
+				       tm.tm_mday);
+			(void)parse_date_dir(today_tag, &today_num);
+		}
+		if (today_num >= 0) {
+			collect_date_dirs_locked(root, dirs, ARRAY_SIZE(dirs),
+						 &count);
+			sort_date_dirs(dirs, count);
+			for (size_t i = 0U; i < count &&
+			     removed < OL_CLEANUP_MAX_DIRS; i++) {
+				if (dirs[i].day_num >=
+				    today_num - (int64_t)OL_RETENTION_DAYS) {
+					continue;
+				}
+				if (delete_one_date_dir_locked(root, &dirs[i],
+							       "retention") == 0) {
+					removed++;
+				}
+			}
+		}
+	}
+#endif
+
+	/* 2) size cap + free-space floor: delete oldest date dirs first */
+	collect_date_dirs_locked(root, dirs, ARRAY_SIZE(dirs), &count);
+	sort_date_dirs(dirs, count);
+	total = 0U;
+	for (size_t i = 0U; i < count; i++) {
+		total += dirs[i].size;
+	}
+	if (sd_space_kb(&free_kb, &total_kb) != 0) {
+		free_kb = 0U;
+		total_kb = 0U;
+	}
+
+	for (size_t i = 0U; i < count &&
+	     removed < OL_CLEANUP_MAX_DIRS; i++) {
+		const char *reason = NULL;
+
+		if (total > OL_MAX_TOTAL_BYTES) {
+			reason = "size_cap";
+		} else if (total_kb != 0U &&
+			   free_kb < space_floor_kb(total_kb)) {
+			reason = "space";
+		} else {
+			break;
+		}
+
+		if (delete_one_date_dir_locked(root, &dirs[i], reason) != 0) {
+			continue; /* skip to next oldest dir on failure */
+		}
+		removed++;
+		if (total >= dirs[i].size) {
+			total -= dirs[i].size;
+		} else {
+			total = 0U;
+		}
+		if (sd_space_kb(&free_kb, &total_kb) != 0) {
+			free_kb = 0U;
+			total_kb = 0U;
+		}
+	}
+
+	if (removed == 0U && total_kb != 0U &&
+	    free_kb < space_floor_kb(total_kb)) {
+		LOG_WRN("olog: free space low (%llu KB) but no older date "
+			"dirs left to remove", (unsigned long long)free_kb);
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* maintenance tick                                                    */
+/* ------------------------------------------------------------------ */
+
+static void maintenance_locked(void)
+{
+	bool run_cleanup = false;
+	uint32_t today_tag = 0U;
+
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	struct tm tm;
+	int64_t utc_ms;
+
+	if (time_manager_has_trusted_time() && !time_trusted) {
+		time_trusted = true;
+		if (file_open && pending_mode) {
+			(void)migrate_pending_to_dated();
+		}
+		if (!orphan_migrated) {
+			orphan_migrated = true;
+			migrate_orphan_pending_locked();
+		}
+		return;
+	}
+
+	if (time_trusted && !orphan_migrated) {
+		orphan_migrated = true;
+		migrate_orphan_pending_locked();
+	}
+
+	if (time_trusted) {
+		if (time_manager_get_utc_ms(&utc_ms) != 0) {
+			return;
+		}
+		utc_ms_to_local_tm(utc_ms, &tm);
+		if (file_open && !pending_mode &&
+		    compute_day_tag(&tm) != current_day_tag) {
+			close_log_file();
+		}
+		today_tag = compute_day_tag(&tm);
+	}
+#endif
+
+	/* Periodic cleanup: hourly, once per new day, or when the SD free
+	 * space drops below the configured floor (checked every 5 minutes).
+	 */
+	cleanup_tick_s++;
+	space_check_tick_s++;
+	if (cleanup_tick_s >= OL_CLEANUP_INTERVAL_S ||
+	    (time_trusted && last_cleanup_day != today_tag)) {
+		run_cleanup = true;
+	} else if (space_check_tick_s >= OL_SPACE_CHECK_INTERVAL_S) {
+		uint64_t free_kb;
+		uint64_t total_kb;
+
+		space_check_tick_s = 0U;
+		if (card_mounted && sd_space_kb(&free_kb, &total_kb) == 0 &&
+		    total_kb != 0U &&
+		    free_kb < space_floor_kb(total_kb)) {
+			run_cleanup = true;
+		}
+	}
+	if (run_cleanup && card_mounted) {
+		if (time_trusted) {
+			last_cleanup_day = today_tag;
+		}
+		cleanup_tick_s = 0U;
+		(void)cleanup_locked();
+	}
+
+#if defined(CONFIG_MCUBOOT_IMG_MANAGER)
+	/* Detect "image confirm" issued through shell/OTA service. */
+	if (!boot_confirm_logged && boot_is_img_confirmed()) {
+		boot_confirm_logged = true;
+		offline_log_sd_enqueue(OFFLINE_LOG_CAT_OTA,
+				       OFFLINE_LOG_LEVEL_INF,
+				       "OTA image confirmed");
+	}
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* mount / writer thread                                               */
+/* ------------------------------------------------------------------ */
+
+static int try_mount(void)
+{
+	struct fs_statvfs stats;
+	int rc;
+
+	rc = disk_access_init(CONFIG_OFFLINE_LOG_DISK_NAME);
+	if (rc != 0) {
+		return rc;
+	}
+	rc = fs_mount(sd_mount);
+	if (rc != 0) {
+		return rc;
+	}
+	rc = fs_statvfs(sd_mount->mnt_point, &stats);
+	if (rc != 0) {
+		(void)fs_unmount(sd_mount);
+		return rc;
+	}
+	card_mounted = true;
+	rc = ensure_dirs();
+	if (rc != 0) {
+		LOG_ERR("olog: prepare dirs failed: %d", rc);
+	}
+	LOG_INF("olog: SD card mounted at %s", sd_mount->mnt_point);
+	return 0;
+}
+
+K_THREAD_STACK_DEFINE(ol_writer_stack, CONFIG_OFFLINE_LOG_WRITER_STACK_SIZE);
+static struct k_thread ol_writer_thread;
+
+static void ol_writer_fn(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	for (;;) {
+		struct offline_log_record rec;
+		int rc;
+
+		if (!card_mounted) {
+			k_mutex_lock(&sd_lock, K_FOREVER);
+			rc = try_mount();
+			k_mutex_unlock(&sd_lock);
+			if (rc != 0) {
+				k_sleep(K_MSEC(CONFIG_OFFLINE_LOG_MOUNT_RETRY_MS));
+				continue;
+			}
+		}
+
+		k_mutex_lock(&sd_lock, K_FOREVER);
+		maintenance_locked();
+		if (card_mounted &&
+		    disk_access_status(CONFIG_OFFLINE_LOG_DISK_NAME) != 0) {
+			close_log_file();
+			card_mounted = false;
+			k_mutex_unlock(&sd_lock);
+			continue;
+		}
+		k_mutex_unlock(&sd_lock);
+
+		rc = k_msgq_get(&ol_msgq, &rec, K_MSEC(1000));
+		if (rc != 0) {
+			continue;
+		}
+
+		k_mutex_lock(&sd_lock, K_FOREVER);
+		if (write_record_locked(&rec) != 0) {
+			LOG_ERR("olog: write failed, card may be gone");
+			close_log_file();
+			card_mounted = false;
+		}
+		k_mutex_unlock(&sd_lock);
+	}
+}
+
+int offline_log_sd_start(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	time_trusted = time_manager_has_trusted_time();
+#endif
+#if defined(CONFIG_MCUBOOT_IMG_MANAGER)
+	boot_confirm_logged = boot_is_img_confirmed();
+#endif
+	k_thread_create(&ol_writer_thread, ol_writer_stack,
+			K_THREAD_STACK_SIZEOF(ol_writer_stack),
+			ol_writer_fn, NULL, NULL, NULL,
+			CONFIG_OFFLINE_LOG_WRITER_PRIORITY, 0, K_NO_WAIT);
+	k_thread_name_set(&ol_writer_thread, "olog_writer");
+	return 0;
+}
+
+int offline_log_sd_enqueue(enum offline_log_category cat,
+			   enum offline_log_level level,
+			   const char *text)
+{
+	struct offline_log_record rec;
+
+	if (text == NULL) {
+		return -EINVAL;
+	}
+	rec.level = (uint8_t)level;
+	rec.category = (uint8_t)cat;
+	(void)snprintf(rec.text, sizeof(rec.text), "%s", text);
+
+	while (k_msgq_put(&ol_msgq, &rec, K_NO_WAIT) != 0) {
+		struct offline_log_record discard;
+
+		if (k_msgq_get(&ol_msgq, &discard, K_NO_WAIT) == 0) {
+			dropped_records++;
+		} else {
+			break;
+		}
+	}
+	return 0;
+}
+
+int offline_log_sd_sync(void)
+{
+	struct offline_log_record rec;
+	int rc = 0;
+
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	while (k_msgq_get(&ol_msgq, &rec, K_NO_WAIT) == 0) {
+		rc = write_record_locked(&rec);
+		if (rc != 0) {
+			break;
+		}
+	}
+	if (file_open) {
+		(void)fs_sync(&log_file);
+	}
+	k_mutex_unlock(&sd_lock);
+	return rc;
+}
+
+const char *offline_log_sd_mount_point(void)
+{
+	return sd_mount->mnt_point;
+}
+
+void offline_log_sd_get_status(struct offline_log_status *out)
+{
+	uint64_t free_kb = 0U;
+	uint64_t total_kb = 0U;
+
+	if (out == NULL) {
+		return;
+	}
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	out->card_mounted = card_mounted;
+	out->file_open = file_open;
+	out->time_trusted = time_trusted;
+	out->queue_used = k_msgq_num_used_get(&ol_msgq);
+	out->queue_max = OL_QUEUE_SIZE;
+	out->dropped = dropped_records;
+	out->bytes_written = total_bytes_written;
+	out->files_removed = dirs_removed;
+	if (card_mounted && sd_space_kb(&free_kb, &total_kb) == 0) {
+		out->free_kb = free_kb;
+		out->total_kb = total_kb;
+	} else {
+		out->free_kb = 0U;
+		out->total_kb = 0U;
+	}
+	(void)snprintf(out->current_path, sizeof(out->current_path), "%s",
+		       current_path);
+	k_mutex_unlock(&sd_lock);
+}
+
+int offline_log_sd_cleanup_now(void)
+{
+	int rc;
+
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	if (!card_mounted) {
+		k_mutex_unlock(&sd_lock);
+		return -ENODEV;
+	}
+	rc = cleanup_locked();
+	k_mutex_unlock(&sd_lock);
+	return rc;
+}
+
+int offline_log_sd_delete_date_dir(const char *date_tag)
+{
+	char full[176];
+	char text[192];
+	int rc;
+
+	if (!parse_date_dir(date_tag, &(int64_t){0})) {
+		return -EINVAL;
+	}
+	(void)snprintf(full, sizeof(full), "%s%s/%s",
+		       sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
+		       date_tag);
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	if (!card_mounted) {
+		k_mutex_unlock(&sd_lock);
+		return -ENODEV;
+	}
+	rc = delete_dir_recursive_locked(full);
+	if (rc == 0) {
+		dirs_removed++;
+		(void)snprintf(text, sizeof(text),
+			       "offline log cleanup removed date_dir=%s "
+			       "reason=manual",
+			       date_tag);
+		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+					     OFFLINE_LOG_LEVEL_INF, text);
+	} else {
+		(void)snprintf(text, sizeof(text),
+			       "offline log cleanup manual delete failed "
+			       "date_dir=%s rc=%d",
+			       date_tag, rc);
+		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+					     OFFLINE_LOG_LEVEL_ERR, text);
+	}
+	k_mutex_unlock(&sd_lock);
+	return rc;
+}
+
+/*
+ * FatFs timestamp callback (required by CONFIG_FS_FATFS_HAS_RTC=y).
+ * Uses trusted time when available, otherwise a fixed 2026-01-01 date so
+ * newly created files/directories still get valid FAT timestamps.
+ */
+#if defined(CONFIG_FS_FATFS_HAS_RTC)
+uint32_t get_fattime(void)
+{
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
+	struct tm tm_local;
+	int64_t utc_ms;
+
+	if (time_manager_has_trusted_time() &&
+	    time_manager_get_utc_ms(&utc_ms) == 0) {
+		utc_ms_to_local_tm(utc_ms, &tm_local);
+		return ((uint32_t)(tm_local.tm_year + 1900 - 1980) << 25) |
+		       ((uint32_t)(tm_local.tm_mon + 1) << 21) |
+		       ((uint32_t)tm_local.tm_mday << 16) |
+		       ((uint32_t)tm_local.tm_hour << 11) |
+		       ((uint32_t)tm_local.tm_min << 5) |
+		       ((uint32_t)(tm_local.tm_sec / 2));
+	}
+#endif
+	return ((uint32_t)(2026 - 1980) << 25) |
+	       (1U << 21) | (1U << 16);
+}
+#endif

@@ -18,6 +18,7 @@
 #include "pwr_stm32.h"
 #include "board.h"
 #include "osal_zephyr.h"
+#include "offline_log_service.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_gps, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -88,6 +89,10 @@ static void sync_time_from_host(uint16_t host_time_hhmm)
 	s_gps_synced = 1U;
 	LOG_INF("[RTC] Time synced from Host: %02d:%02d",
 	     target_hour, target_minute);
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_INF,
+				"RTC time synced from host hhmm=%04X",
+				host_time_hhmm);
 }
 
 static void rtc_power_init(void)
@@ -101,15 +106,27 @@ static void rtc_power_init(void)
 		LOG_INF("[PWR] from hard standby");
 		pwr_clear_standby_flag();
 		s_gps_synced = 1U;
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"wakeup from STM32 standby "
+					"(RTC alarm B triggered)");
 	} else {
 		LOG_INF("[PWR] cold start");
 		if (rtc_bkp_read_magic()) {
 			LOG_INF("[PWR] RTC time is valid (Coin Cell active)!");
 			s_gps_synced = 1U;
 			print_internal_rtc_time();
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"cold start with valid RTC "
+						"backup time");
 		} else {
 			LOG_INF("[PWR] RTC time invalid, waiting for host sync...");
 			s_gps_synced = 0U;
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_WRN,
+						"cold start without valid RTC "
+						"time, waiting for host sync");
 		}
 	}
 
@@ -123,6 +140,14 @@ static void rtc_power_init(void)
 		LOG_INF("[PWR] Init default schedule: OFF=%02d:%02d, ON=%02d:%02d",
 		     POWER_OFF_DEFAULT >> 8, POWER_OFF_DEFAULT & 0xFFU,
 		     POWER_ON_DEFAULT >> 8, POWER_ON_DEFAULT & 0xFFU);
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"RTC schedule defaults initialized "
+					"off=%02u:%02u on=%02u:%02u",
+					POWER_OFF_DEFAULT >> 8,
+					POWER_OFF_DEFAULT & 0xFFU,
+					POWER_ON_DEFAULT >> 8,
+					POWER_ON_DEFAULT & 0xFFU);
 	}
 
 	if (rtc_get_time(CAR_RTC_DEV, &tm) == 0) {
@@ -150,6 +175,10 @@ static void set_alarm_b(uint8_t local_h, uint8_t local_m)
 		return;
 	}
 	LOG_INF("[RTC] Standby Alarm B set: %02d:%02d", local_h, local_m);
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_INF,
+				"RTC standby alarm B armed for %02u:%02u",
+				local_h, local_m);
 }
 
 static void enter_standby(void)
@@ -164,6 +193,11 @@ static void enter_standby(void)
 	}
 
 	LOG_INF("[PWR] enter STM32 hard standby mode...");
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_INF,
+				"entering STM32 hard standby, RTC alarm "
+				"will wake the system");
+	(void)offline_log_sync();
 	k_msleep(200);
 	GPIO_WRITE(gps_en_gpio, 0);
 	k_msleep(100);
@@ -224,6 +258,12 @@ static void rtc_power_schedule_check(void)
 			LOG_INF("[PWR] Auto Trigger: Enter Soft Sleep");
 			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
 			last_trigger_hhmm = now_hhmm;
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_INF,
+				"RTC schedule: auto power-off at %02u:%02u "
+				"(soft sleep)",
+				off_hhmm >> 8, off_hhmm & 0xFFU);
 
 			(void)modbus_data_model_read_coil(COIL_REG_CMD_IS_ENTRY_STANDBY,
 							 &is_standby_flag);
@@ -236,6 +276,12 @@ static void rtc_power_schedule_check(void)
 			LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");
 			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
 			last_trigger_hhmm = now_hhmm;
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_INF,
+				"RTC schedule: auto power-on at %02u:%02u "
+				"(exit soft sleep)",
+				on_hhmm >> 8, on_hhmm & 0xFFU);
 		}
 	}
 }

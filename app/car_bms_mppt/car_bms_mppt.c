@@ -15,6 +15,7 @@
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "modbus_rtu_master.h"
+#include "offline_log_service.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_bms_mppt, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -75,6 +76,10 @@ static uint8_t discharge_count;
 static uint8_t charge_idx;
 static uint8_t charge_count;
 
+/* Cached online state used to log only real online/offline transitions. */
+static bool bms_online;
+static bool mppt_online;
+
 static MpptChargeStatus_t parse_mppt_charge_status(uint16_t reg_3201_val)
 {
 	MpptChargeStatus_t final_status = MPPT_CHARGE_STATUS_NA;
@@ -111,6 +116,11 @@ static void process_mppt_logic(void)
 				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
 			MpptChargeStatus_t status;
 
+			offline_log_transition(OFFLINE_LOG_CAT_MPPT,
+					       OFFLINE_LOG_LEVEL_INF,
+					       &mppt_online, true,
+					       "MPPT online", NULL);
+
 			(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE, 0);
 			status = parse_mppt_charge_status(
 				mppt_read_results[READ_MPPT_CHARGE_STATUS]);
@@ -122,6 +132,11 @@ static void process_mppt_logic(void)
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  0xFFFFU);
 			(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE, 1);
+			offline_log_transition(OFFLINE_LOG_CAT_MPPT,
+					       OFFLINE_LOG_LEVEL_WRN,
+					       &mppt_online, false, NULL,
+					       "MPPT offline reason=modbus "
+					       "query timeout");
 			LOG_ERR("MPPT Charge Status read fail");
 		}
 	}
@@ -190,12 +205,21 @@ static void process_bms_logic(void)
 					    MODBUS_WAIT_TIMEOUT_MS);
 		if (err == OP_OK_QUERY) {
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 0);
+			offline_log_transition(OFFLINE_LOG_CAT_BMS,
+					       OFFLINE_LOG_LEVEL_INF,
+					       &bms_online, true,
+					       "BMS online", NULL);
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
 							  bms_read_results[READ_BATT_LEVEL]);
 	LOG_DBG_RATELIMIT("BMS read success, Battery = %d",
 			     bms_read_results[READ_BATT_LEVEL]);
 		} else {
 			(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE, 1);
+			offline_log_transition(OFFLINE_LOG_CAT_BMS,
+					       OFFLINE_LOG_LEVEL_WRN,
+					       &bms_online, false, NULL,
+					       "BMS offline reason=modbus "
+					       "query timeout");
 			LOG_ERR("BMS modbus master read failed: %d", err);
 		}
 

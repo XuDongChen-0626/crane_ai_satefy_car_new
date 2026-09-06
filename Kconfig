@@ -9,6 +9,7 @@ rsource "module/device_identity_service/Kconfig"
 rsource "module/fault_dump_service/Kconfig"
 rsource "module/modbus_data_model/Kconfig"
 rsource "module/modbus_tcp_server/Kconfig"
+rsource "component/offline_log_service/Kconfig"
 
 menu "Craner AI safety car application"
 
@@ -47,4 +48,3 @@ config CAR_ENABLE_GPS_SCHEDULE
 	  Internal symbol selected for the flat-top product.
 
 endmenu
-

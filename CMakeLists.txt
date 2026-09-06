@@ -17,6 +17,7 @@ add_subdirectory(module/device_identity_service)
 add_subdirectory(module/fault_dump_service)
 add_subdirectory(module/modbus_data_model)
 add_subdirectory(module/modbus_tcp_server)
+add_subdirectory(component/offline_log_service)
 
 # Car product applications.
 add_subdirectory(app/car_modbus)
@@ -60,4 +61,5 @@ target_link_libraries(app PRIVATE
 	fault_dump_service
 	modbus_data_model
 	modbus_tcp_server
+	offline_log_service
 )
