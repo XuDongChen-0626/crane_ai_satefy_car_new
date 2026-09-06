@@ -13,10 +13,12 @@
 LOG_MODULE_REGISTER(car_main, CONFIG_LOG_DEFAULT_LEVEL);
 
 
+#if !defined(CONFIG_SYS_HEALTH_WATCHDOG_FEED_BACKEND)
 /*
- * IWDG feed thread. The old firmware only fed the watchdog from the web/OTA
- * task; with Zephyr the IWDG is enabled from the device tree and a dedicated
- * low priority thread feeds it every 5 s.
+ * Legacy IWDG feed thread. When the system health watchdog feed backend is
+ * enabled the backend owns the watchdog so that it can stop feeding on a
+ * health action (network watchdog); this thread is compiled out to avoid two
+ * owners installing channels on the same IWDG.
  */
 static void watchdog_feed_thread(void *a, void *b, void *c)
 {
@@ -56,16 +58,19 @@ static void watchdog_feed_thread(void *a, void *b, void *c)
 
 K_THREAD_STACK_DEFINE(watchdog_feed_stack, 1024);
 static struct k_thread watchdog_feed_thread_obj;
+#endif
 
 int main(void)
 {
 	init_app();
 
+#if !defined(CONFIG_SYS_HEALTH_WATCHDOG_FEED_BACKEND)
 	k_thread_create(&watchdog_feed_thread_obj, watchdog_feed_stack,
 			K_THREAD_STACK_SIZEOF(watchdog_feed_stack),
 			watchdog_feed_thread, NULL, NULL, NULL,
 			OSAL_PRIO_LOW, 0, K_NO_WAIT);
 	k_thread_name_set(&watchdog_feed_thread_obj, "WdtFeed");
+#endif
 
 	return 0;
 }

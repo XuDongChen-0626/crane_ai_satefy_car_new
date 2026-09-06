@@ -13,15 +13,13 @@
 #include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
-#include "offline_log_service.h"
+#include "car_health.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_laser, CONFIG_LOG_DEFAULT_LEVEL);
 
 
 static uint32_t laser_offline_cnt_01;
 static uint32_t laser_offline_cnt_02;
-static bool laser_online_01;
-static bool laser_online_02;
 
 static const uint8_t laser_single_cmd[8] = {
 	0x55, 0xAA, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0x84
@@ -31,7 +29,7 @@ static void process_single_laser(const char *uart_name,
 				 uint16_t input_reg_add,
 				 uint16_t err_reg_add,
 				 uint32_t *offline_cnt,
-				 bool *online_state)
+				 uint16_t health_event)
 {
 	uart_inferface_t *m_obj = uart_manage_get_obj_by_name(uart_name);
 	lwrb_sz_t available;
@@ -57,13 +55,7 @@ static void process_single_laser(const char *uart_name,
 
 				*offline_cnt = 0U;
 				(void)modbus_data_model_write_coil(err_reg_add, 0);
-				if (!*online_state) {
-					*online_state = true;
-					(void)offline_log_event(
-						OFFLINE_LOG_CAT_LASER,
-						OFFLINE_LOG_LEVEL_INF,
-						"%s online", uart_name);
-				}
+				sys_health_event_report(health_event);
 				if (status == 1U) {
 					uint16_t distance =
 						(uint16_t)((buf[5] << 8) | buf[6]);
@@ -95,15 +87,6 @@ static void process_single_laser(const char *uart_name,
 		if (*offline_cnt > 3U) {
 			(void)modbus_data_model_write_coil(err_reg_add, 1);
 			(void)modbus_data_model_write_input(input_reg_add, 0);
-			if (*online_state) {
-				*online_state = false;
-				(void)offline_log_event(
-					OFFLINE_LOG_CAT_LASER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"%s offline reason=no valid frame "
-					"for %u consecutive polls",
-					uart_name, *offline_cnt);
-			}
 			LOG_ERR("[%s] Offline! Data cannot be read", uart_name);
 		}
 	}
@@ -124,10 +107,10 @@ static void process_laser_logic(void)
 
 	process_single_laser("laser_01", INPUT_REG_LASER_01_DISTANCE,
 			     COIL_REG_LASER_01_IS_READABLE,
-			     &laser_offline_cnt_01, &laser_online_01);
+			     &laser_offline_cnt_01, CAR_HEALTH_EVENT_LASER1);
 	process_single_laser("laser_02", INPUT_REG_LASER_02_DISTANCE,
 			     COIL_REG_LASER_02_IS_READABLE,
-			     &laser_offline_cnt_02, &laser_online_02);
+			     &laser_offline_cnt_02, CAR_HEALTH_EVENT_LASER2);
 }
 
 static void car_laser_thread(void *a, void *b, void *c)

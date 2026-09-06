@@ -15,6 +15,7 @@
 
 #include "system_def.h"
 #include "modbus_data_model.h"
+#include "device_param_server.h"
 #include "pwr_stm32.h"
 #include "board.h"
 #include "osal_zephyr.h"
@@ -31,7 +32,150 @@ LOG_MODULE_REGISTER(car_gps, CONFIG_LOG_DEFAULT_LEVEL);
 /* RTC_BKP_DR1 = second 32-bit backup register (offset 4 from BKP base). */
 #define CAR_RTC_BKP_DR1_OFFSET 4U
 
+#define RTC_PARAM_POWER_ON_KEY  "rtc.power_on"
+#define RTC_PARAM_POWER_OFF_KEY "rtc.power_off"
+
 static uint8_t s_gps_synced;
+static bool rtc_params_registered;
+static uint16_t rtc_param_cached_off;
+static uint16_t rtc_param_cached_on;
+static bool rtc_param_cache_valid;
+
+static struct device_param_desc rtc_param_desc[] = {
+	{
+		.key = RTC_PARAM_POWER_ON_KEY,
+		.type = DEVICE_PARAM_TYPE_STRING,
+		.default_value = "0700",
+		.range = "HHMM 0000..2359",
+		.flags = DEVICE_PARAM_F_PERSISTENT,
+	},
+	{
+		.key = RTC_PARAM_POWER_OFF_KEY,
+		.type = DEVICE_PARAM_TYPE_STRING,
+		.default_value = "1900",
+		.range = "HHMM 0000..2359",
+		.flags = DEVICE_PARAM_F_PERSISTENT,
+	},
+};
+
+static bool hhmm_from_str(const char *s, uint16_t *out)
+{
+	unsigned int h, m;
+
+	if (s == NULL || out == NULL || strlen(s) != 4U ||
+	    s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' ||
+	    s[2] < '0' || s[2] > '9' || s[3] < '0' || s[3] > '9') {
+		return false;
+	}
+	h = (unsigned int)((s[0] - '0') * 10U + (s[1] - '0'));
+	m = (unsigned int)((s[2] - '0') * 10U + (s[3] - '0'));
+	if (h > 23U || m > 59U) {
+		return false;
+	}
+	*out = (uint16_t)((h << 8) | m);
+	return true;
+}
+
+static void hhmm_to_str(uint16_t hhmm, char *buf, size_t len)
+{
+	(void)snprintf(buf, len, "%02u%02u",
+		       (unsigned int)(hhmm >> 8) & 0xFFU,
+		       (unsigned int)hhmm & 0xFFU);
+}
+
+static void rtc_schedule_params_register(void)
+{
+	if (!rtc_params_registered) {
+		(void)device_param_server_register_table(rtc_param_desc,
+							ARRAY_SIZE(rtc_param_desc));
+		rtc_params_registered = true;
+	}
+}
+
+static int rtc_schedule_param_get(const char *key, uint16_t fallback,
+				  uint16_t *out)
+{
+	char buf[8];
+
+	if (out == NULL) {
+		return -EINVAL;
+	}
+	if (device_param_server_get(key, buf, sizeof(buf)) == 0 &&
+	    hhmm_from_str(buf, out)) {
+		return 0;
+	}
+	*out = fallback;
+	return -ENOENT;
+}
+
+static int rtc_schedule_param_set(const char *key, uint16_t hhmm)
+{
+	char buf[8];
+	int ret;
+
+	hhmm_to_str(hhmm, buf, sizeof(buf));
+	ret = device_param_server_set(key, buf);
+	if (ret == 0) {
+		ret = device_param_server_save();
+	}
+	return ret;
+}
+
+/* Apply persisted schedule at boot, then keep Modbus regs and params in sync. */
+static void rtc_schedule_param_sync(void)
+{
+	uint16_t h_off = 0U;
+	uint16_t h_on = 0U;
+	uint16_t p_off = 0U;
+	uint16_t p_on = 0U;
+	bool p_off_ok;
+	bool p_on_ok;
+
+	rtc_schedule_params_register();
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME, &h_off);
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME, &h_on);
+	p_off_ok = rtc_schedule_param_get(RTC_PARAM_POWER_OFF_KEY,
+					  POWER_OFF_DEFAULT, &p_off) == 0;
+	p_on_ok = rtc_schedule_param_get(RTC_PARAM_POWER_ON_KEY,
+					 POWER_ON_DEFAULT, &p_on) == 0;
+
+	if (!p_off_ok) {
+		(void)rtc_schedule_param_set(RTC_PARAM_POWER_OFF_KEY, h_off);
+		p_off = h_off;
+	}
+	if (!p_on_ok) {
+		(void)rtc_schedule_param_set(RTC_PARAM_POWER_ON_KEY, h_on);
+		p_on = h_on;
+	}
+
+	if (rtc_param_cache_valid &&
+	    h_off != rtc_param_cached_off &&
+	    p_off == rtc_param_cached_off) {
+		/* Modbus holding register changed by the host. */
+		(void)rtc_schedule_param_set(RTC_PARAM_POWER_OFF_KEY, h_off);
+		p_off = h_off;
+	} else if (h_off != p_off) {
+		/* Shell param change or first boot: holding follows param. */
+		(void)modbus_data_model_write_holding(HOLDING_REG_POWER_OFF_TIME,
+						      p_off);
+		h_off = p_off;
+	}
+
+	if (rtc_param_cache_valid &&
+	    h_on != rtc_param_cached_on &&
+	    p_on == rtc_param_cached_on) {
+		(void)rtc_schedule_param_set(RTC_PARAM_POWER_ON_KEY, h_on);
+		p_on = h_on;
+	} else if (h_on != p_on) {
+		(void)modbus_data_model_write_holding(HOLDING_REG_POWER_ON_TIME,
+						      p_on);
+		h_on = p_on;
+	}
+
+	rtc_param_cached_off = p_off;
+	rtc_param_cached_on = p_on;
+	rtc_param_cache_valid = true;
+}
 
 static uint8_t rtc_bkp_read_magic(void)
 {
@@ -157,6 +301,8 @@ static void rtc_power_init(void)
 		LOG_INF("[PWR] Init RTC to Modbus reg: %02d:%02d",
 		     tm.tm_hour, tm.tm_min);
 	}
+
+	rtc_schedule_param_sync();
 }
 
 static void set_alarm_b(uint8_t local_h, uint8_t local_m)
@@ -249,6 +395,8 @@ static void rtc_power_schedule_check(void)
 	if (!rtc_bkp_read_magic()) {
 		return;
 	}
+
+	rtc_schedule_param_sync();
 
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME, &off_hhmm);
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME, &on_hhmm);

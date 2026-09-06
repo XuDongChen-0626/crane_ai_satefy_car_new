@@ -27,6 +27,7 @@ add_subdirectory(app/car_gps)
 add_subdirectory(app/car_laser)
 add_subdirectory(app/car_supervisor)
 add_subdirectory(app/car_imu)
+add_subdirectory(app/car_health)
 
 target_include_directories(app PRIVATE
 	src
@@ -38,6 +39,7 @@ target_include_directories(app PRIVATE
 	app/car_laser
 	app/car_supervisor
 	app/car_imu
+	app/car_health
 )
 
 target_sources(app PRIVATE

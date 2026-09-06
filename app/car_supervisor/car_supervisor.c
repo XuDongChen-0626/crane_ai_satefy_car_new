@@ -21,11 +21,10 @@
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "offline_log_service.h"
+#include "car_health.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
 
-static bool cctv_online;
-static bool bridge_online;
 static uint16_t last_reported_status = 1U;
 
 
@@ -45,6 +44,7 @@ static void process_sys_monitor_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_IS_IN_SLEEP_STATUS,
 					 &temp_sleep_flag);
 	is_power_sleep_flag = temp_sleep_flag;
+	car_health_sleep_update(is_power_sleep_flag == 1U);
 
 	if (is_power_sleep_flag == 1U) {
 		car_main_status = 2U; /* sleep */
@@ -314,46 +314,20 @@ static void net_probe_logic(void)
 
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
-		if (!cctv_online) {
-			cctv_online = true;
-			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
-						OFFLINE_LOG_LEVEL_INF,
-						"CCTV online ip=%s", IP_ADDR_CCTV);
-		}
+		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
 		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
-		if (cctv_online) {
-			cctv_online = false;
-			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
-						OFFLINE_LOG_LEVEL_WRN,
-						"CCTV offline reason=tcp "
-						"connect timeout ip=%s port=%u",
-						IP_ADDR_CCTV, CCTV_PORT);
-		}
 		LOG_ERR("CCTV Service is OFFLINE!!!");
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
-		if (!bridge_online) {
-			bridge_online = true;
-			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
-						OFFLINE_LOG_LEVEL_INF,
-						"bridge online ip=%s", IP_ADDR_BRIDGE);
-		}
+		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
 		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
 	} else {
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
-		if (bridge_online) {
-			bridge_online = false;
-			(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
-						OFFLINE_LOG_LEVEL_WRN,
-						"bridge offline reason=tcp "
-						"connect timeout ip=%s port=%u",
-						IP_ADDR_BRIDGE, BRIDGE_PORT);
-		}
 		LOG_ERR("BRIDGE Service is OFFLINE!!!");
 	}
 #endif
