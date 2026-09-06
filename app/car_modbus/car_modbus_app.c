@@ -85,6 +85,10 @@ static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	{ .name = "I" #_addr, .addr = (_addr), \
 	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RO }
 
+#define INPUT_ROW_RW(_addr, _default_val) \
+	{ .name = "I" #_addr, .addr = (_addr), \
+	  .default_value = (_default_val), .flags = MODBUS_REG_ACCESS_RW }
+
 static struct modbus_data_model_input input_register_table[] __dtcm_data_section = {
 	INPUT_ROW(0U, 0U),   /* hardware version high */
 	INPUT_ROW(1U, 0U),   /* hardware version low */
@@ -120,10 +124,10 @@ static struct modbus_data_model_input input_register_table[] __dtcm_data_section
 	INPUT_ROW(31U, 0U),
 	INPUT_ROW(32U, 0U),  /* laser1 distance */
 	INPUT_ROW(33U, 0U),  /* laser2 distance */
-	INPUT_ROW(34U, 0U),
-	INPUT_ROW(35U, 0U),
-	INPUT_ROW(36U, 0U),
-	INPUT_ROW(37U, 0U),
+	INPUT_ROW_RW(INPUT_REG_IMU_ROLL_HIGH, 0U),  /* IMU roll high (mdeg) */
+	INPUT_ROW_RW(INPUT_REG_IMU_ROLL_LOW, 0U),   /* IMU roll low (mdeg) */
+	INPUT_ROW_RW(INPUT_REG_IMU_PITCH_HIGH, 0U), /* IMU pitch high (mdeg) */
+	INPUT_ROW_RW(INPUT_REG_IMU_PITCH_LOW, 0U),  /* IMU pitch low (mdeg) */
 	INPUT_ROW(38U, 0U),
 	INPUT_ROW(39U, 0U),
 	INPUT_ROW(40U, 0U),

@@ -10,6 +10,7 @@ rsource "module/fault_dump_service/Kconfig"
 rsource "module/modbus_data_model/Kconfig"
 rsource "module/modbus_tcp_server/Kconfig"
 rsource "component/offline_log_service/Kconfig"
+rsource "component/imu_sample_service/Kconfig"
 
 menu "Craner AI safety car application"
 

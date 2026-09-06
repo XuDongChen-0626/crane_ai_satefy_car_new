@@ -1,0 +1,60 @@
+menu "IMU sample service"
+
+config IMU_SAMPLE_SERVICE
+	bool "Enable IMU sample service"
+	default n
+	depends on MODBUS && MODBUS_CLIENT && MODBUS_SERIAL
+	help
+	  Enable the IMU sample producer. The service selects one backend,
+	  periodically fetches IMU data, maintains the latest cache and
+	  dispatches sample callbacks. Ported from craner_cv3d_gimbal's
+	  imu_sample_service with the cv3d PTP/power-manager dependencies
+	  removed.
+
+choice IMU_BACKEND
+	prompt "IMU backend"
+	default IMU_BACKEND_WIT_SINAT_MODBUS
+	depends on IMU_SAMPLE_SERVICE
+
+config IMU_BACKEND_WIT_SINAT_MODBUS
+	bool "WIT-SINAT Modbus RTU backend"
+
+endchoice
+
+config IMU_SAMPLE_PERIOD_MS
+	int "IMU sample period in milliseconds"
+	default 50
+	depends on IMU_SAMPLE_SERVICE
+
+config IMU_SAMPLE_THREAD_STACK_SIZE
+	int "IMU sample service thread stack size"
+	default 2048
+	depends on IMU_SAMPLE_SERVICE
+
+config IMU_SAMPLE_THREAD_PRIORITY
+	int "IMU sample service thread priority"
+	default 7
+	depends on IMU_SAMPLE_SERVICE
+
+config IMU_MODBUS_IFACE_NAME
+	string "IMU Modbus interface name"
+	default "imu-modbus"
+	depends on IMU_BACKEND_WIT_SINAT_MODBUS
+
+config IMU_MODBUS_UNIT_ID
+	int "IMU Modbus unit ID"
+	default 80
+	range 1 247
+	depends on IMU_BACKEND_WIT_SINAT_MODBUS
+
+config IMU_MODBUS_BAUD
+	int "IMU Modbus baud rate"
+	default 9600
+	depends on IMU_BACKEND_WIT_SINAT_MODBUS
+
+config IMU_MODBUS_RX_TIMEOUT_US
+	int "IMU Modbus RX timeout in microseconds"
+	default 20000
+	depends on IMU_BACKEND_WIT_SINAT_MODBUS
+
+endmenu

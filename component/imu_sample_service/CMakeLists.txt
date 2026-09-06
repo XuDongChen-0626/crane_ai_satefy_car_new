@@ -1,0 +1,17 @@
+add_library(imu_sample_service STATIC)
+add_dependencies(imu_sample_service zephyr_generated_headers)
+
+target_include_directories(imu_sample_service PUBLIC .)
+target_link_libraries(imu_sample_service PUBLIC zephyr_interface)
+
+target_sources_ifdef(CONFIG_IMU_SAMPLE_SERVICE
+	imu_sample_service
+	PRIVATE
+	imu_sample_service.c
+)
+
+target_sources_ifdef(CONFIG_IMU_BACKEND_WIT_SINAT_MODBUS
+	imu_sample_service
+	PRIVATE
+	imu_backend_wit_sinat_modbus.c
+)

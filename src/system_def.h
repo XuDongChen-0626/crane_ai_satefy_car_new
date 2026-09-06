@@ -54,6 +54,13 @@ extern "C" {
 #define INPUT_REG_LASER_01_DISTANCE    32U
 #define INPUT_REG_LASER_02_DISTANCE    33U
 
+/* IMU roll/pitch angles, int32 millidegree split into two 16-bit words.
+ * Kept free in the dense 0..49 input map; format follows craner_cv3d_gimbal. */
+#define INPUT_REG_IMU_ROLL_HIGH        34U
+#define INPUT_REG_IMU_ROLL_LOW         35U
+#define INPUT_REG_IMU_PITCH_HIGH       36U
+#define INPUT_REG_IMU_PITCH_LOW        37U
+
 /* ------------------ Holding registers (FC03/06/16) ------------------ */
 #define HOLDING_REG_RTC_TIME        3U
 #define HOLDING_REG_POWER_ON_TIME   4U

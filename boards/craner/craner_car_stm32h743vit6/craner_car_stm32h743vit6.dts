@@ -292,6 +292,12 @@
 	pinctrl-names = "default";
 	current-speed = <9600>;
 	status = "okay";
+
+	/* WIT-SINAT IMU, Modbus RTU (same link as craner_cv3d_gimbal). */
+	imu_modbus: imu-modbus {
+		compatible = "zephyr,modbus-serial";
+		status = "okay";
+	};
 };
 
 &mac {
