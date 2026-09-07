@@ -38,9 +38,7 @@
 		power-3v = &power_3v;
 		power-5v = &power_5v;
 		power-laser = &power_laser;
-		power-4g = &power_4g;
 		net-bridge-en = &net_bridge_en;
-		gps-en = &gps_en;
 	};
 
 	/* GPIO outputs whose initial levels are set by src/board.c. */
@@ -68,19 +66,9 @@
 			label = "POWER_LASER";
 		};
 
-		power_4g: power_4g {
-			gpios = <&gpioa 15 GPIO_ACTIVE_HIGH>;
-			label = "POWER_4G";
-		};
-
 		net_bridge_en: net_bridge_en {
 			gpios = <&gpiob 3 GPIO_ACTIVE_HIGH>;
 			label = "BRIDGE_EN";
-		};
-
-		gps_en: gps_en {
-			gpios = <&gpiob 14 GPIO_ACTIVE_HIGH>;
-			label = "GPS_EN";
 		};
 	};
 

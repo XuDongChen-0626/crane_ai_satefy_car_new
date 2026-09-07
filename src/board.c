@@ -19,9 +19,7 @@ void board_gpio_init(void)
 	gpio_pin_configure_dt(&power_3v_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&power_5v_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&power_laser_gpio, GPIO_OUTPUT_ACTIVE);
-	gpio_pin_configure_dt(&power_4g_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&bridge_en_gpio, GPIO_OUTPUT_ACTIVE);
-	gpio_pin_configure_dt(&gps_en_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&heartbeat_led_gpio, GPIO_OUTPUT_ACTIVE);
 }
 

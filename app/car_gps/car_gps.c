@@ -345,8 +345,6 @@ static void enter_standby(void)
 				"will wake the system");
 	(void)offline_log_sync();
 	k_msleep(200);
-	GPIO_WRITE(gps_en_gpio, 0);
-	k_msleep(100);
 
 	pwr_clear_rtc_alarm_b_flag();
 	pwr_clear_wakeup_flags();

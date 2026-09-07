@@ -129,12 +129,6 @@ static void set_laser_power(bool on)
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_LASER, on ? 0U : 1U);
 }
 
-static void set_4g_power(bool on)
-{
-	GPIO_WRITE(power_4g_gpio, on);
-	(void)modbus_data_model_write_coil(COIL_REG_STATUS_4G, on ? 0U : 1U);
-}
-
 static void set_bridge_power(bool on)
 {
 	GPIO_WRITE(bridge_en_gpio, on);
@@ -332,7 +326,6 @@ static void power_control_logic(void)
 			set_3v3_power(false);
 			set_5v_power(false);
 			set_laser_power(false);
-			set_4g_power(false);
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 			set_bridge_power(false);
 #endif
@@ -350,7 +343,6 @@ static void power_control_logic(void)
 		set_3v3_power(true);
 		set_5v_power(true);
 		set_laser_power(true);
-		set_4g_power(true);
 		set_bridge_power(true);
 		is_power_sleep_flag = 0U;
 		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
@@ -404,22 +396,6 @@ static void power_control_logic(void)
 					OFFLINE_LOG_LEVEL_WRN,
 					"laser power rail off");
 		set_laser_power(false);
-	}
-
-	(void)modbus_data_model_read_coil(COIL_REG_CMD_4G_EN, &cmd);
-	(void)modbus_data_model_read_coil(COIL_REG_STATUS_4G, &status);
-	if (cmd == 0U && status == 1U) {
-		LOG_INF("4G Module Power ON");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_INF,
-					"4g module power on");
-		set_4g_power(true);
-	} else if (cmd == 1U && status == 0U) {
-		LOG_INF("4G Module Power OFF");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"4g module power off");
-		set_4g_power(false);
 	}
 
 	/* Bridge independent control stays commented out (same as old code). */
