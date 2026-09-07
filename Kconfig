@@ -32,9 +32,11 @@ config CAR_CRANE_TYPE_FLAT_TOP
 
 config CAR_CRANE_TYPE_LUFFING_JIB
 	bool "Luffing-jib tower crane"
+	select IMU_SAMPLE_SERVICE
 	help
 	  Luffing-jib trolley: only lasers, CCTV probing and power control are
-	  enabled; BMS/MPPT/GPS schedule/bridge logic is compiled out.
+	  enabled; BMS/MPPT/GPS schedule/bridge logic is compiled out. The
+	  WIT-SINAT IMU on uart8 is present only on the luffing-jib trolley.
 
 endchoice
 
@@ -47,5 +49,14 @@ config CAR_ENABLE_GPS_SCHEDULE
 	bool "GPS/RTC schedule and standby handling"
 	help
 	  Internal symbol selected for the flat-top product.
+
+config CAR_NETDEV_BOOT_GRACE_MS
+	int "CCTV/bridge power-on boot grace in milliseconds"
+	default 60000
+	range 1000 300000
+	help
+	  Time to wait after the shared CCTV/bridge supply is powered on
+	  before probing and before counting unreachable failures. CCTV
+	  typically needs about 60 s to boot.
 
 endmenu

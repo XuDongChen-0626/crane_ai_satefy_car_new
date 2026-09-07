@@ -15,6 +15,7 @@
 #include <zephyr/posix/arpa/inet.h>
 #include <zephyr/posix/unistd.h>
 #include <zephyr/net/socket.h>
+#include <zephyr/shell/shell.h>
 
 #include "board.h"
 #include "osal_zephyr.h"
@@ -22,6 +23,7 @@
 #include "system_def.h"
 #include "offline_log_service.h"
 #include "car_health.h"
+#include "network_manager_service.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -139,6 +141,162 @@ static void set_bridge_power(bool on)
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
 }
 
+/* ------------------------------------------------------------------ */
+/* Device auto recovery: power-cycle the remote device after it has    */
+/* been unreachable for a while, instead of resetting the MCU.         */
+/*                                                                     */
+/* CCTV and bridge share the same supply rail (bridge_en, PB3). A      */
+/* power cycle therefore restarts both devices, and both get the same  */
+/* power-on boot grace (default 60 s; CCTV boots slowly).              */
+/* ------------------------------------------------------------------ */
+
+#define NETDEV_FAIL_BEFORE_CYCLE 10U    /* ~10 s of failed probes */
+#define NETDEV_MAX_RESTARTS      5U     /* auto restart attempts */
+#define NETDEV_POWER_OFF_MS      2000U
+
+struct netdev_guard {
+	const char *name;
+	uint16_t fail_count;
+	uint16_t restart_count;
+	bool abnormal;
+};
+
+static struct netdev_guard cctv_guard = {
+	.name = "CCTV",
+};
+
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+static struct netdev_guard bridge_guard = {
+	.name = "bridge",
+};
+#endif
+
+static int64_t netdev_shared_grace_until_ms;
+static bool netdev_grace_started;
+
+static void netdev_reset_shared_grace(void)
+{
+	netdev_shared_grace_until_ms =
+		k_uptime_get() + CONFIG_CAR_NETDEV_BOOT_GRACE_MS;
+	cctv_guard.fail_count = 0U;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	bridge_guard.fail_count = 0U;
+#endif
+}
+
+static void netdev_power_cycle(struct netdev_guard *g)
+{
+	LOG_WRN("%s unreachable, power cycle attempt %u",
+		g->name, (unsigned int)(g->restart_count + 1U));
+	(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+				OFFLINE_LOG_LEVEL_WRN,
+				"%s unreachable >%u s, power cycle attempt %u",
+				g->name, NETDEV_FAIL_BEFORE_CYCLE,
+				(unsigned int)(g->restart_count + 1U));
+
+	/* Shared rail: cutting this rail also restarts the other device. */
+	set_bridge_power(false);
+	k_msleep(NETDEV_POWER_OFF_MS);
+	set_bridge_power(true);
+
+	g->restart_count++;
+	netdev_reset_shared_grace();
+}
+
+static void netdev_probe_result(struct netdev_guard *g, bool online)
+{
+	if (g == NULL || g->abnormal) {
+		return;
+	}
+
+	if (k_uptime_get() < netdev_shared_grace_until_ms) {
+		return;
+	}
+
+	if (online) {
+		g->fail_count = 0U;
+		return;
+	}
+
+	g->fail_count++;
+	if (g->fail_count < NETDEV_FAIL_BEFORE_CYCLE) {
+		return;
+	}
+
+	if (g->restart_count >= NETDEV_MAX_RESTARTS) {
+		g->abnormal = true;
+		LOG_ERR("%s abnormal after %u auto power cycles; manual "
+			"restart required", g->name,
+			(unsigned int)g->restart_count);
+		(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+					OFFLINE_LOG_LEVEL_ERR,
+					"%s abnormal after %u auto power "
+					"cycles; manual restart required",
+					g->name,
+					(unsigned int)g->restart_count);
+		return;
+	}
+
+	netdev_power_cycle(g);
+}
+
+static void netdev_reset_state(struct netdev_guard *g)
+{
+	g->fail_count = 0U;
+	g->restart_count = 0U;
+	g->abnormal = false;
+}
+
+static int cmd_netguard_status(const struct shell *shell, size_t argc,
+			       char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	shell_print(shell,
+		    "CCTV  fail=%u restart=%u abnormal=%d",
+		    (unsigned int)cctv_guard.fail_count,
+		    (unsigned int)cctv_guard.restart_count,
+		    (int)cctv_guard.abnormal);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	shell_print(shell,
+		    "bridge fail=%u restart=%u abnormal=%d",
+		    (unsigned int)bridge_guard.fail_count,
+		    (unsigned int)bridge_guard.restart_count,
+		    (int)bridge_guard.abnormal);
+#endif
+	return 0;
+}
+
+static int cmd_netguard_clear(const struct shell *shell, size_t argc,
+			      char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	netdev_reset_state(&cctv_guard);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	netdev_reset_state(&bridge_guard);
+#endif
+	netdev_shared_grace_until_ms = 0;
+	(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
+				OFFLINE_LOG_LEVEL_INF,
+				"netguard counters cleared manually");
+	shell_print(shell, "netguard counters cleared");
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(
+	netguard_cmds,
+	SHELL_CMD(status, NULL, "Show network device auto-recovery state.",
+		  cmd_netguard_status),
+	SHELL_CMD(clear, NULL, "Clear auto-recovery counters (manual ack).",
+		  cmd_netguard_clear),
+	SHELL_SUBCMD_SET_END);
+
+SHELL_CMD_REGISTER(netguard, &netguard_cmds,
+		   "CCTV/bridge auto power-cycle commands.", NULL);
+
 static void power_control_logic(void)
 {
 	bool reboot_cmd = false;
@@ -196,6 +354,7 @@ static void power_control_logic(void)
 		set_bridge_power(true);
 		is_power_sleep_flag = 0U;
 		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
+		netdev_reset_shared_grace();
 	}
 
 	/* ---------------- individual rail commands ---------------- */
@@ -308,27 +467,59 @@ static int tcp_port_probe(const char *target_ip, uint16_t port)
 
 static void net_probe_logic(void)
 {
+	struct network_manager_service_status net_st;
+
 	if (is_power_sleep_flag == 1U || is_ota_updating == 1U) {
 		return;
 	}
 
-	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
-		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 0);
+	if (!netdev_grace_started) {
+		netdev_grace_started = true;
+		netdev_shared_grace_until_ms =
+			k_uptime_get() + CONFIG_CAR_NETDEV_BOOT_GRACE_MS;
+		LOG_INF("CCTV/bridge power-on grace: %u ms",
+			(unsigned int)CONFIG_CAR_NETDEV_BOOT_GRACE_MS);
+	}
+
+	if (k_uptime_get() < netdev_shared_grace_until_ms) {
+		/* Keep health events alive during device boot-up so no false
+		 * offline is recorded while CCTV/bridge are still starting.
+		 */
 		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+#endif
+		LOG_INF_RATELIMIT("Waiting for CCTV/bridge power-on grace");
+		return;
+	}
+
+	/* Local Ethernet must be healthy before we judge CCTV/bridge. If the
+	 * external PHY/link is down, do not power-cycle remote devices.
+	 */
+	network_manager_service_get_status(&net_st);
+	if (!net_st.carrier_up) {
+		LOG_ERR_RATELIMIT("Ethernet carrier down, skip CCTV/bridge "
+				  "probes");
+		return;
+	}
+
+	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
+		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+		netdev_probe_result(&cctv_guard, true);
 		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
 	} else {
-		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV, 1);
-		LOG_ERR("CCTV Service is OFFLINE!!!");
+		netdev_probe_result(&cctv_guard, false);
+		LOG_ERR_RATELIMIT("CCTV Service is OFFLINE!!!");
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
-		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 0);
 		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+		netdev_probe_result(&bridge_guard, true);
 		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
 	} else {
-		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE, 1);
-		LOG_ERR("BRIDGE Service is OFFLINE!!!");
+		netdev_probe_result(&bridge_guard, false);
+		LOG_ERR_RATELIMIT("BRIDGE Service is OFFLINE!!!");
 	}
 #endif
 }

@@ -18,17 +18,12 @@
 LOG_MODULE_REGISTER(car_laser, CONFIG_LOG_DEFAULT_LEVEL);
 
 
-static uint32_t laser_offline_cnt_01;
-static uint32_t laser_offline_cnt_02;
-
 static const uint8_t laser_single_cmd[8] = {
 	0x55, 0xAA, 0x88, 0xFF, 0xFF, 0xFF, 0xFF, 0x84
 };
 
 static void process_single_laser(const char *uart_name,
 				 uint16_t input_reg_add,
-				 uint16_t err_reg_add,
-				 uint32_t *offline_cnt,
 				 uint16_t health_event)
 {
 	uart_inferface_t *m_obj = uart_manage_get_obj_by_name(uart_name);
@@ -53,8 +48,6 @@ static void process_single_laser(const char *uart_name,
 			if (checksum == buf[7]) {
 				uint8_t status = buf[3];
 
-				*offline_cnt = 0U;
-				(void)modbus_data_model_write_coil(err_reg_add, 0);
 				sys_health_event_report(health_event);
 				if (status == 1U) {
 					uint16_t distance =
@@ -64,14 +57,17 @@ static void process_single_laser(const char *uart_name,
 					(void)modbus_data_model_write_input(input_reg_add,
 									  distance);
 				} else {
-					LOG_ERR("[%s] Measure Failed, write 0m",
-					     uart_name);
+					LOG_ERR_RATELIMIT(
+						"[%s] Measure Failed, write 0m",
+						uart_name);
 					(void)modbus_data_model_write_input(input_reg_add, 0);
 				}
 				frame_found = true;
 			} else {
-				LOG_ERR("[%s] Checksum Error! Calc:0x%02X, Recv:0x%02X",
-				     uart_name, checksum, buf[7]);
+				LOG_ERR_RATELIMIT(
+					"[%s] Checksum Error! Calc:0x%02X, "
+					"Recv:0x%02X",
+					uart_name, checksum, buf[7]);
 			}
 			available = lwrb_get_full(&m_obj->process_ring_buffer);
 		} else {
@@ -83,12 +79,8 @@ static void process_single_laser(const char *uart_name,
 	if (frame_found) {
 		lwrb_reset(&m_obj->process_ring_buffer);
 	} else {
-		(*offline_cnt)++;
-		if (*offline_cnt > 3U) {
-			(void)modbus_data_model_write_coil(err_reg_add, 1);
-			(void)modbus_data_model_write_input(input_reg_add, 0);
-			LOG_ERR("[%s] Offline! Data cannot be read", uart_name);
-		}
+		LOG_ERR_RATELIMIT("[%s] No valid frame, waiting for health "
+				  "offline detection", uart_name);
 	}
 }
 
@@ -106,11 +98,9 @@ static void process_laser_logic(void)
 				       sizeof(laser_single_cmd));
 
 	process_single_laser("laser_01", INPUT_REG_LASER_01_DISTANCE,
-			     COIL_REG_LASER_01_IS_READABLE,
-			     &laser_offline_cnt_01, CAR_HEALTH_EVENT_LASER1);
+			     CAR_HEALTH_EVENT_LASER1);
 	process_single_laser("laser_02", INPUT_REG_LASER_02_DISTANCE,
-			     COIL_REG_LASER_02_IS_READABLE,
-			     &laser_offline_cnt_02, CAR_HEALTH_EVENT_LASER2);
+			     CAR_HEALTH_EVENT_LASER2);
 }
 
 static void car_laser_thread(void *a, void *b, void *c)

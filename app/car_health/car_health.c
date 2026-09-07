@@ -21,6 +21,8 @@
 
 #include "system_health_service.h"
 #include "offline_log_service.h"
+#include "modbus_data_model.h"
+#include "system_def.h"
 
 #if defined(CONFIG_TIME_MANAGER_SERVICE)
 #include "time_manager_service.h"
@@ -31,6 +33,23 @@
 #endif
 
 LOG_MODULE_REGISTER(car_health, CONFIG_LOG_DEFAULT_LEVEL);
+
+#if defined(CONFIG_SYS_HEALTH_ICMP_PROBE)
+#define CAR_HEALTH_NET_ACTIVE 1
+#define CAR_HEALTH_NET_TIMEOUT \
+	((CONFIG_SYS_HEALTH_ICMP_PROBE_PERIOD_MS * \
+	  CONFIG_SYS_HEALTH_ICMP_PROBE_MAX_CONSECUTIVE_FAILURES) + \
+	 CONFIG_SYS_HEALTH_ICMP_PROBE_TIMEOUT_MS)
+#define CAR_HEALTH_NET_ENABLE true
+#define CAR_HEALTH_NET_ACTION \
+	(SYS_HEALTH_ACTION_LOG | SYS_HEALTH_ACTION_SET_DEGRADED | \
+	 SYS_HEALTH_ACTION_STOP_WATCHDOG_FEED)
+#else
+#define CAR_HEALTH_NET_ACTIVE 0
+#define CAR_HEALTH_NET_TIMEOUT 0U
+#define CAR_HEALTH_NET_ENABLE false
+#define CAR_HEALTH_NET_ACTION 0U
+#endif
 
 struct health_log_map {
 	uint16_t event;
@@ -49,8 +68,62 @@ static const struct health_log_map log_map[] = {
 #endif
 };
 
+/*
+ * Health callbacks are the single owner of the readable/error state
+ * registers. Polling threads only report successful reads/probes and update
+ * measured input values; they no longer toggle online/offline coils.
+ */
+static void health_apply_module_state(uint16_t event, bool offline)
+{
+	switch (event) {
+	case CAR_HEALTH_EVENT_BMS:
+		(void)modbus_data_model_write_coil(COIL_REG_BMS_IS_READABLE,
+						  offline ? 1U : 0U);
+		if (offline) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_BATTERY, 0xFFFFU);
+		}
+		break;
+	case CAR_HEALTH_EVENT_MPPT:
+		(void)modbus_data_model_write_coil(COIL_REG_MPPT_IS_READABLE,
+						  offline ? 1U : 0U);
+		if (offline) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_MPPT_CHARGE_STATUS, 0xFFFFU);
+		}
+		break;
+	case CAR_HEALTH_EVENT_LASER1:
+		(void)modbus_data_model_write_coil(COIL_REG_LASER_01_IS_READABLE,
+						  offline ? 1U : 0U);
+		if (offline) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_LASER_01_DISTANCE, 0U);
+		}
+		break;
+	case CAR_HEALTH_EVENT_LASER2:
+		(void)modbus_data_model_write_coil(COIL_REG_LASER_02_IS_READABLE,
+						  offline ? 1U : 0U);
+		if (offline) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_LASER_02_DISTANCE, 0U);
+		}
+		break;
+	case CAR_HEALTH_EVENT_CCTV:
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_CCTV,
+						  offline ? 1U : 0U);
+		break;
+	case CAR_HEALTH_EVENT_BRIDGE:
+		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE,
+						  offline ? 1U : 0U);
+		break;
+	default:
+		break;
+	}
+}
+
 static void health_offline_first(const struct sys_health_event_status *st)
 {
+	health_apply_module_state(st->event, true);
 	LOG_WRN("health event %s offline", st->name);
 #if defined(CONFIG_OFFLINE_LOG_SERVICE)
 	for (size_t i = 0; i < ARRAY_SIZE(log_map); i++) {
@@ -67,6 +140,7 @@ static void health_offline_first(const struct sys_health_event_status *st)
 
 static void health_online_first(const struct sys_health_event_status *st)
 {
+	health_apply_module_state(st->event, false);
 	LOG_INF("health event %s online", st->name);
 #if defined(CONFIG_OFFLINE_LOG_SERVICE)
 	for (size_t i = 0; i < ARRAY_SIZE(log_map); i++) {
@@ -78,15 +152,6 @@ static void health_online_first(const struct sys_health_event_status *st)
 		}
 	}
 #endif
-}
-
-static uint32_t net_probe_offline_timeout_ms(void)
-{
-	uint64_t t = (uint64_t)CONFIG_SYS_HEALTH_ICMP_PROBE_PERIOD_MS *
-		     CONFIG_SYS_HEALTH_ICMP_PROBE_MAX_CONSECUTIVE_FAILURES;
-
-	t += CONFIG_SYS_HEALTH_ICMP_PROBE_TIMEOUT_MS;
-	return (uint32_t)MIN(t, UINT32_MAX);
 }
 
 #if defined(CONFIG_TIME_MANAGER_SERVICE)
@@ -112,15 +177,10 @@ static const struct sys_health_event health_events[] = {
 	{
 		.event = CAR_HEALTH_EVENT_NET_PROBE,
 		.name = "net_probe",
-		.enable = IS_ENABLED(CONFIG_SYS_HEALTH_ICMP_PROBE),
+		.enable = CAR_HEALTH_NET_ENABLE,
 		.priority = 2U,
-		.offline_timeout_ms =
-			(CONFIG_SYS_HEALTH_ICMP_PROBE_PERIOD_MS *
-			 CONFIG_SYS_HEALTH_ICMP_PROBE_MAX_CONSECUTIVE_FAILURES) +
-			CONFIG_SYS_HEALTH_ICMP_PROBE_TIMEOUT_MS,
-		.action_mask = SYS_HEALTH_ACTION_LOG |
-			       SYS_HEALTH_ACTION_SET_DEGRADED |
-			       SYS_HEALTH_ACTION_STOP_WATCHDOG_FEED,
+		.offline_timeout_ms = CAR_HEALTH_NET_TIMEOUT,
+		.action_mask = CAR_HEALTH_NET_ACTION,
 		.action_delay_ms = 0U,
 	},
 	{
@@ -186,16 +246,31 @@ static const struct sys_health_event health_events[] = {
 };
 
 static const uint16_t field_events[] = {
+#if CAR_HEALTH_NET_ACTIVE
+	CAR_HEALTH_EVENT_NET_PROBE,
+#endif
 	CAR_HEALTH_EVENT_BMS,
 	CAR_HEALTH_EVENT_MPPT,
 	CAR_HEALTH_EVENT_LASER1,
 	CAR_HEALTH_EVENT_LASER2,
 	CAR_HEALTH_EVENT_CCTV,
 	CAR_HEALTH_EVENT_BRIDGE,
-	CAR_HEALTH_EVENT_NET_PROBE,
 };
 
 static bool sleep_state;
+
+static bool car_health_event_enabled_by_product(uint16_t event)
+{
+	switch (event) {
+	case CAR_HEALTH_EVENT_BMS:
+	case CAR_HEALTH_EVENT_MPPT:
+		return IS_ENABLED(CONFIG_CAR_ENABLE_BMS_MPPT);
+	case CAR_HEALTH_EVENT_BRIDGE:
+		return IS_ENABLED(CONFIG_CAR_CRANE_TYPE_FLAT_TOP);
+	default:
+		return true;
+	}
+}
 
 void car_health_sleep_update(bool sleeping)
 {
@@ -206,7 +281,7 @@ void car_health_sleep_update(bool sleeping)
 	for (size_t i = 0; i < ARRAY_SIZE(field_events); i++) {
 		if (sleeping) {
 			sys_health_event_disable(field_events[i]);
-		} else {
+		} else if (car_health_event_enabled_by_product(field_events[i])) {
 			sys_health_event_enable(field_events[i]);
 		}
 	}
@@ -216,6 +291,7 @@ void car_health_sleep_update(bool sleeping)
 
 static void dfu_gate(bool upload_active)
 {
+#if CAR_HEALTH_NET_ACTIVE
 	if (upload_active) {
 		sys_health_event_disable(CAR_HEALTH_EVENT_NET_PROBE);
 		LOG_INF("DFU upload active: net watchdog gated");
@@ -224,6 +300,9 @@ static void dfu_gate(bool upload_active)
 		sys_health_event_report(CAR_HEALTH_EVENT_NET_PROBE);
 		LOG_INF("DFU upload done: net watchdog resumed");
 	}
+#else
+	LOG_DBG("DFU gate: net watchdog disabled in this build");
+#endif
 }
 
 #if defined(CONFIG_MCUMGR_GRP_IMG)
@@ -285,8 +364,8 @@ static int car_health_init(void)
 	mgmt_callback_register(&img_cb);
 #endif
 
-	LOG_INF("car health ready: net_probe_timeout=%u ms",
-		(unsigned int)net_probe_offline_timeout_ms());
+	LOG_INF("car health ready: net watchdog %s",
+		CAR_HEALTH_NET_ACTIVE ? "enabled" : "disabled");
 	return 0;
 }
 
