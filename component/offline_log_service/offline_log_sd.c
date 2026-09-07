@@ -47,6 +47,15 @@
 
 LOG_MODULE_REGISTER(offline_log_sd, CONFIG_LOG_DEFAULT_LEVEL);
 
+/*
+ * Paths are assembled with checked snprintf() results and directory names
+ * are validated before use. GCC's -Wformat-truncation analysis cannot see
+ * those runtime guarantees for FATFS entry names, so it is disabled here.
+ */
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
+
 #define OL_QUEUE_SIZE    CONFIG_OFFLINE_LOG_QUEUE_SIZE
 #define OL_MSG_MAX       CONFIG_OFFLINE_LOG_MSG_MAX
 #define OL_MAX_FILE_BYTES ((uint64_t)CONFIG_OFFLINE_LOG_MAX_FILE_KB * 1024U)
@@ -404,7 +413,7 @@ static void write_time_sync_banner(void)
 static int open_dated_log(void)
 {
 #if defined(CONFIG_TIME_MANAGER_SERVICE)
-	char date_tag[16];
+	char date_tag[32];
 	char time_tag[16];
 	char day_dir[128];
 	char path[176];
