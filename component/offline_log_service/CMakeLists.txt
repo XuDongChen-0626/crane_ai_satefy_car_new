@@ -17,14 +17,13 @@ target_sources_ifdef(CONFIG_OFFLINE_LOG_SERVICE
 	offline_log_sd.c
 )
 
-target_sources_ifdef(CONFIG_OFFLINE_LOG_SHELL
-	offline_log_service
-	PRIVATE
+# Shell and mcumgr registration objects must be compiled into the app target
+# directly: inside a static library they only contain section-registered
+# entries and can be dropped by the linker.
+target_sources_ifdef(CONFIG_OFFLINE_LOG_SHELL app PRIVATE
 	offline_log_shell.c
 )
 
-target_sources_ifdef(CONFIG_OFFLINE_LOG_MCUMGR
-	offline_log_service
-	PRIVATE
+target_sources_ifdef(CONFIG_OFFLINE_LOG_MCUMGR app PRIVATE
 	offline_log_mgmt.c
 )

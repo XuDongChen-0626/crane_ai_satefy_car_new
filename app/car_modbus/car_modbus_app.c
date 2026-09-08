@@ -9,16 +9,54 @@
 #include <zephyr/init.h>
 #include <zephyr/linker/section_tags.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/devicetree/partitions.h>
 #include <zephyr/sys/util.h>
 
 #include <string.h>
 
 #include "modbus_data_model.h"
 #include "modbus_tcp_server.h"
+#if defined(CONFIG_MODBUS_DATA_MODEL_STORE_FLASH)
+#include "modbus_data_model_store.h"
+#include "modbus_data_model_store_flash.h"
+#endif
 
 #include "system_def.h"
 
 LOG_MODULE_REGISTER(car_modbus_app, CONFIG_LOG_DEFAULT_LEVEL);
+
+#if defined(CONFIG_MODBUS_DATA_MODEL_STORE_FLASH)
+static struct modbus_data_model_store_backend car_store_backend;
+
+static int car_modbus_store_init(void)
+{
+	static const struct modbus_data_model_flash_store_config flash_cfg = {
+		.flash_area_id =
+			DT_FIXED_PARTITION_ID(DT_NODELABEL(modbus_store_partition)),
+	};
+	static const struct modbus_data_model_store_config store_cfg = {
+		.backend = &car_store_backend,
+		.save_delay_ms = 3000,
+	};
+	int err;
+
+	err = modbus_data_model_flash_store_backend_init(&flash_cfg,
+							 &car_store_backend);
+	if (err != 0) {
+		LOG_ERR("modbus flash store backend init failed: %d", err);
+		return err;
+	}
+
+	err = modbus_data_model_store_init(&store_cfg);
+	if (err != 0) {
+		LOG_ERR("modbus data model store init failed: %d", err);
+		return err;
+	}
+
+	LOG_INF("Car Modbus persistent store ready");
+	return 0;
+}
+#endif
 
 #define CAR_MODBUS_COIL_ADDRESS_SIZE    APP_COIL_SIZE
 #define CAR_MODBUS_INPUT_ADDRESS_SIZE   APP_INPUT_SIZE
@@ -150,8 +188,10 @@ static struct modbus_data_model_holding holding_register_table[] __dtcm_data_sec
 	HOLDING_ROW(1U, 0U),
 	HOLDING_ROW(2U, 0U),
 	HOLDING_ROW(3U, 0U),   /* RTC time (HHMM) */
-	HOLDING_ROW(4U, 0U),   /* power-on time (HHMM, default 07:00) */
-	HOLDING_ROW(5U, 0U),   /* power-off time (HHMM, default 19:00) */
+	{ .name = "H4", .addr = HOLDING_REG_POWER_ON_TIME, .default_value = 0U,
+	  .flags = MODBUS_REG_ACCESS_RW_PERSISTENT },  /* user power-on time */
+	{ .name = "H5", .addr = HOLDING_REG_POWER_OFF_TIME, .default_value = 0U,
+	  .flags = MODBUS_REG_ACCESS_RW_PERSISTENT },  /* user power-off time */
 	HOLDING_ROW(6U, 0U),   /* system status: 1 normal / 2 sleep / 3 error */
 	HOLDING_ROW(7U, 0U),
 	HOLDING_ROW(8U, 0U),
@@ -324,6 +364,13 @@ static int car_modbus_app_init(void)
 	if (err != 0) {
 		return err;
 	}
+
+#if defined(CONFIG_MODBUS_DATA_MODEL_STORE_FLASH)
+	err = car_modbus_store_init();
+	if (err != 0) {
+		return err;
+	}
+#endif
 
 #if defined(CONFIG_MODBUS_TCP_SERVER)
 	err = modbus_tcp_server_register_callbacks(&adapter_callbacks, NULL);

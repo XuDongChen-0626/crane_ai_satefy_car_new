@@ -25,9 +25,9 @@ choice CAR_CRANE_TYPE
 config CAR_CRANE_TYPE_FLAT_TOP
 	bool "Flat-top tower crane"
 	select CAR_ENABLE_BMS_MPPT
-	select CAR_ENABLE_GPS_SCHEDULE
+	select CAR_ENABLE_RTC_SCHEDULE
 	help
-	  Flat-top trolley: BMS/MPPT (Modbus RTU), GPS/RTC power schedule,
+	  Flat-top trolley: BMS/MPPT (Modbus RTU), RTC power schedule,
 	  network bridge power and probes are enabled.
 
 config CAR_CRANE_TYPE_LUFFING_JIB
@@ -35,7 +35,7 @@ config CAR_CRANE_TYPE_LUFFING_JIB
 	select IMU_SAMPLE_SERVICE
 	help
 	  Luffing-jib trolley: only lasers, CCTV probing and power control are
-	  enabled; BMS/MPPT/GPS schedule/bridge logic is compiled out. The
+	  enabled; BMS/MPPT/RTC schedule/bridge logic is compiled out. The
 	  WIT-SINAT IMU on uart8 is present only on the luffing-jib trolley.
 
 endchoice
@@ -45,8 +45,8 @@ config CAR_ENABLE_BMS_MPPT
 	help
 	  Internal symbol selected for the flat-top product.
 
-config CAR_ENABLE_GPS_SCHEDULE
-	bool "GPS/RTC schedule and standby handling"
+config CAR_ENABLE_RTC_SCHEDULE
+	bool "RTC power schedule and standby handling"
 	help
 	  Internal symbol selected for the flat-top product.
 

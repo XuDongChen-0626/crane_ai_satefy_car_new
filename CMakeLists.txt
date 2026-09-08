@@ -23,7 +23,7 @@ add_subdirectory(component/imu_sample_service)
 # Car product applications.
 add_subdirectory(app/car_modbus)
 add_subdirectory(app/car_bms_mppt)
-add_subdirectory(app/car_gps)
+add_subdirectory(app/car_rtc)
 add_subdirectory(app/car_laser)
 add_subdirectory(app/car_supervisor)
 add_subdirectory(app/car_imu)
@@ -35,7 +35,7 @@ target_include_directories(app PRIVATE
 	component/am_modbus
 	app/car_modbus
 	app/car_bms_mppt
-	app/car_gps
+	app/car_rtc
 	app/car_laser
 	app/car_supervisor
 	app/car_imu

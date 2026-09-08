@@ -52,12 +52,12 @@ static void process_single_laser(const char *uart_name,
 				if (status == 1U) {
 					uint16_t distance =
 						(uint16_t)((buf[5] << 8) | buf[6]);
-	LOG_DBG_RATELIMIT("[%s] Range Success: %d m",
+					LOG_DBG_RATELIMIT("[%s] Range Success: %d m",
 					     uart_name, distance);
 					(void)modbus_data_model_write_input(input_reg_add,
 									  distance);
 				} else {
-					LOG_ERR_RATELIMIT(
+					LOG_WRN_RATELIMIT(
 						"[%s] Measure Failed, write 0m",
 						uart_name);
 					(void)modbus_data_model_write_input(input_reg_add, 0);

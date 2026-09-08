@@ -459,7 +459,7 @@ modbus_data_model_foreach_persistent(...);
 
 - 已启用核心数据模型；寄存器表在 `app/car_modbus/car_modbus_app.c`：线圈 0~39、输入 0~49、保持 0~49（与旧固件兼容的密集表），并注册静态信息（版本/编译时间等）。
 - `CONFIG_MODBUS_DATA_MODEL_STORE` 未启用，即当前没有掉电持久化（与旧固件行为一致）；DTS 已预留 QSPI `modbus-store` 分区，需要时可开启。
-- 消费者：car_supervisor（状态/电源线圈）、car_bms_mppt（BMS/MPPT 输入）、car_laser（距离/在线）、car_gps、car_modbus_app。
+- 消费者：car_supervisor（状态/电源线圈）、car_bms_mppt（BMS/MPPT 输入）、car_laser（距离/在线）、car_rtc、car_modbus_app。
 
 ---
 

@@ -24,6 +24,7 @@
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/linker/section_tags.h>
 #include <zephyr/storage/disk_access.h>
 #include <zephyr/sys/util.h>
 
@@ -114,9 +115,19 @@ static K_MUTEX_DEFINE(sd_lock);
 
 static int ensure_dir(const char *path)
 {
-	int rc = fs_mkdir(path);
+	struct fs_dirent ent;
+	int rc;
 
-	if (rc == 0 || rc == -EEXIST) {
+	/* Zephyr fs_mkdir() logs -EEXIST as an error, so check existence first
+	 * to keep the boot log clean for already-existing log directories.
+	 */
+	rc = fs_stat(path, &ent);
+	if (rc == 0) {
+		return 0;
+	}
+
+	rc = fs_mkdir(path);
+	if (rc == -EEXIST) {
 		return 0;
 	}
 	return rc;
@@ -747,6 +758,14 @@ struct ol_date_dir {
 	uint64_t size;
 };
 
+/*
+ * Cleanup workspace. A 64-entry date-directory table is too large for the
+ * low-priority writer stack, so it is kept static and placed in DTCM to avoid
+ * consuming AXI SRAM. All cleanup paths run under sd_lock, so this buffer is
+ * never used concurrently.
+ */
+static struct ol_date_dir cleanup_date_dirs[64] __dtcm_noinit_section;
+
 static int collect_date_dirs_locked(const char *root,
 				    struct ol_date_dir *dirs,
 				    size_t max, size_t *count)
@@ -866,7 +885,6 @@ static int delete_one_date_dir_locked(const char *root,
 static int cleanup_locked(void)
 {
 	char root[160];
-	struct ol_date_dir dirs[64];
 	size_t count = 0U;
 	size_t removed = 0U;
 	uint64_t total = 0U;
@@ -900,16 +918,18 @@ static int cleanup_locked(void)
 			(void)parse_date_dir(today_tag, &today_num);
 		}
 		if (today_num >= 0) {
-			collect_date_dirs_locked(root, dirs, ARRAY_SIZE(dirs),
+			collect_date_dirs_locked(root, cleanup_date_dirs,
+						 ARRAY_SIZE(cleanup_date_dirs),
 						 &count);
-			sort_date_dirs(dirs, count);
+			sort_date_dirs(cleanup_date_dirs, count);
 			for (size_t i = 0U; i < count &&
 			     removed < OL_CLEANUP_MAX_DIRS; i++) {
-				if (dirs[i].day_num >=
+				if (cleanup_date_dirs[i].day_num >=
 				    today_num - (int64_t)OL_RETENTION_DAYS) {
 					continue;
 				}
-				if (delete_one_date_dir_locked(root, &dirs[i],
+				if (delete_one_date_dir_locked(root,
+							       &cleanup_date_dirs[i],
 							       "retention") == 0) {
 					removed++;
 				}
@@ -919,11 +939,12 @@ static int cleanup_locked(void)
 #endif
 
 	/* 2) size cap + free-space floor: delete oldest date dirs first */
-	collect_date_dirs_locked(root, dirs, ARRAY_SIZE(dirs), &count);
-	sort_date_dirs(dirs, count);
+	collect_date_dirs_locked(root, cleanup_date_dirs,
+				 ARRAY_SIZE(cleanup_date_dirs), &count);
+	sort_date_dirs(cleanup_date_dirs, count);
 	total = 0U;
 	for (size_t i = 0U; i < count; i++) {
-		total += dirs[i].size;
+		total += cleanup_date_dirs[i].size;
 	}
 	if (sd_space_kb(&free_kb, &total_kb) != 0) {
 		free_kb = 0U;
@@ -943,12 +964,13 @@ static int cleanup_locked(void)
 			break;
 		}
 
-		if (delete_one_date_dir_locked(root, &dirs[i], reason) != 0) {
+		if (delete_one_date_dir_locked(root, &cleanup_date_dirs[i],
+					       reason) != 0) {
 			continue; /* skip to next oldest dir on failure */
 		}
 		removed++;
-		if (total >= dirs[i].size) {
-			total -= dirs[i].size;
+		if (total >= cleanup_date_dirs[i].size) {
+			total -= cleanup_date_dirs[i].size;
 		} else {
 			total = 0U;
 		}

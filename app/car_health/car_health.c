@@ -174,6 +174,7 @@ static int health_time_get_unix_s(int64_t *unix_time_s, void *user_data)
 #endif
 
 static const struct sys_health_event health_events[] = {
+#if CAR_HEALTH_NET_ACTIVE
 	{
 		.event = CAR_HEALTH_EVENT_NET_PROBE,
 		.name = "net_probe",
@@ -183,6 +184,7 @@ static const struct sys_health_event health_events[] = {
 		.action_mask = CAR_HEALTH_NET_ACTION,
 		.action_delay_ms = 0U,
 	},
+#endif
 	{
 		.event = CAR_HEALTH_EVENT_BMS,
 		.name = "bms",

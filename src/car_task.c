@@ -10,7 +10,7 @@
 #include "car_laser.h"
 #include "car_supervisor.h"
 #include "car_bms_mppt.h"
-#include "car_gps.h"
+#include "car_rtc.h"
 #include "modbus_rtu_master.h"
 
 #include <zephyr/kernel.h>
@@ -56,8 +56,8 @@ void init_app_car_task(void)
 	car_bms_mppt_start();
 #endif
 
-#if defined(CONFIG_CAR_ENABLE_GPS_SCHEDULE)
-	car_gps_start();
+#if defined(CONFIG_CAR_ENABLE_RTC_SCHEDULE)
+	car_rtc_start();
 #endif
 
 	car_laser_start();
