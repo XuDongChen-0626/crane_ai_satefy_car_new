@@ -87,6 +87,20 @@ config OFFLINE_LOG_MAX_TOTAL_KB
 	  until the used space fits under the cap. This protects the SD card
 	  when retention-by-days alone is not enough.
 
+config OFFLINE_LOG_PENDING_MAX_TOTAL_KB
+	int "Maximum total pending log storage in KB (no trusted time)"
+	default OFFLINE_LOG_MAX_TOTAL_KB
+	range 256 1048576
+	depends on OFFLINE_LOG_SERVICE
+	help
+	  Hard storage cap for /SD:/olog/pending/ while the device has no
+	  trusted time. Pending files are not covered by the date-directory
+	  retention policy, so without this cap they could grow without bound
+	  on a device that is never calibrated. When the cap is exceeded the
+	  oldest pending_boot_*.log files are deleted (newest/current file is
+	  kept). Once trusted time is available, pending files are still
+	  migrated to date directories instead of being deleted.
+
 config OFFLINE_LOG_FREE_SPACE_MIN_KB
 	int "Minimum free SD space kept by cleanup in KB"
 	default 8192

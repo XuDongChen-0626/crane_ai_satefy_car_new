@@ -95,6 +95,7 @@ struct offline_log_status {
 	uint32_t dropped;       /* records dropped because the queue was full */
 	uint64_t bytes_written; /* bytes written since boot */
 	uint32_t files_removed; /* date directories removed by cleanup */
+	uint32_t pending_files_removed; /* pending files removed by cap guard */
 	uint64_t free_kb;       /* free SD space (0 when not mounted) */
 	uint64_t total_kb;      /* total SD capacity (0 when not mounted) */
 	char current_path[160]; /* current log file (empty when none) */

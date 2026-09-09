@@ -24,9 +24,11 @@ static int cmd_status(const struct shell *shell, size_t argc, char **argv)
 		    (int)st.card_mounted, (int)st.file_open,
 		    (int)st.time_trusted);
 	shell_print(shell,
-		    "queue=%u/%u dropped=%u bytes=%llu files_removed=%u",
+		    "queue=%u/%u dropped=%u bytes=%llu files_removed=%u "
+		    "pending_files_removed=%u",
 		    st.queue_used, st.queue_max, st.dropped,
-		    (unsigned long long)st.bytes_written, st.files_removed);
+		    (unsigned long long)st.bytes_written, st.files_removed,
+		    st.pending_files_removed);
 	shell_print(shell, "sd_space_free_kb=%llu total_kb=%llu",
 		    (unsigned long long)st.free_kb,
 		    (unsigned long long)st.total_kb);
@@ -119,6 +121,24 @@ static int cmd_cleanup(const struct shell *shell, size_t argc, char **argv)
 	return rc;
 }
 
+static int cmd_rm(const struct shell *shell, size_t argc, char **argv)
+{
+	int rc;
+
+	if (argc < 2) {
+		shell_error(shell, "usage: olog rm <file>");
+		return -EINVAL;
+	}
+
+	rc = offline_log_sd_delete_file(argv[1]);
+	if (rc == 0) {
+		shell_print(shell, "deleted: %s", argv[1]);
+	} else {
+		shell_error(shell, "delete failed: %s rc=%d", argv[1], rc);
+	}
+	return rc;
+}
+
 static int cmd_demo(const struct shell *shell, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
@@ -153,6 +173,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(cleanup, NULL,
 		      "Run cleanup: `olog cleanup` or `olog cleanup YYYY-MM-DD`.",
 		      cmd_cleanup, 1, 1),
+	SHELL_CMD_ARG(rm, NULL,
+		      "Delete one log file: `olog rm <file>` "
+		      "(full path or path under /olog).",
+		      cmd_rm, 2, 0),
 	SHELL_CMD(demo, NULL, "Queue sample events for every category.",
 		  cmd_demo),
 	SHELL_SUBCMD_SET_END);

@@ -43,6 +43,23 @@ static const char *access_type_name(int access)
 	}
 }
 
+/* A single fs download is split into many MCUmgr chunks and the FS access
+ * hook fires for every chunk. Track the active transfer so the offline log
+ * records one "start" and one "done" per file instead of one line per chunk.
+ */
+static char fs_active_path[160];
+static int fs_active_access;
+static bool fs_active_valid;
+
+/* fs_mgmt may reopen the same file right after a transfer when a UDP
+ * response is lost and the client retransmits: the first session completes,
+ * then a second (usually zero-byte) session starts within milliseconds.
+ * Suppress logging that quick restart so one download is recorded once. */
+#define FS_DONE_QUIET_WINDOW_MS 1500U
+static char fs_suppress_path[160];
+static uint32_t fs_suppress_until_ms;
+static bool fs_silent_session;
+
 static bool path_is_allowed(const char *path, int access)
 {
 	char prefix[96];
@@ -96,15 +113,80 @@ static enum mgmt_cb_return fs_access_cb(uint32_t event,
 			*rc = MGMT_ERR_EINVAL;
 			return MGMT_CB_ERROR_RC;
 		}
+
+		if (!fs_active_valid ||
+		    fs_active_access != acc->access ||
+		    strncmp(fs_active_path, acc->filename,
+			    sizeof(fs_active_path) - 1U) != 0) {
+			const bool quickRestart =
+				acc->access == FS_MGMT_FILE_ACCESS_READ &&
+				fs_suppress_until_ms != 0U &&
+				k_uptime_get_32() < fs_suppress_until_ms &&
+				strncmp(fs_suppress_path, acc->filename,
+					sizeof(fs_suppress_path) - 1U) == 0;
+
+			/* Downloading the currently open log file: close it
+			 * first (writer pauses, events stay in the RAM queue)
+			 * so the remote side gets a consistent snapshot. */
+			/* Quick-restart (retransmission) sessions skip this so
+			 * the writer file is not closed/reopened repeatedly. */
+			if (acc->access == FS_MGMT_FILE_ACCESS_READ &&
+			    !quickRestart) {
+				(void)offline_log_sd_hold_open_file_for_read(
+					acc->filename);
+			}
+
+			if (quickRestart) {
+				fs_silent_session = true;
+			} else {
+				fs_silent_session = false;
+				(void)offline_log_event(
+					OFFLINE_LOG_CAT_SYSTEM,
+					OFFLINE_LOG_LEVEL_INF,
+					"mcumgr fs start: access=%s path=%s",
+					access_type_name(acc->access),
+					acc->filename != NULL ?
+					acc->filename : "?");
+			}
+			(void)snprintf(fs_active_path,
+				       sizeof(fs_active_path), "%s",
+				       acc->filename != NULL ?
+				       acc->filename : "");
+			fs_active_access = acc->access;
+			fs_active_valid = true;
+		}
 		return MGMT_CB_OK;
 	}
 
 	if (event == MGMT_EVT_OP_FS_MGMT_FILE_ACCESS_DONE && acc != NULL) {
-		(void)offline_log_event(
-			OFFLINE_LOG_CAT_SYSTEM, OFFLINE_LOG_LEVEL_INF,
-			"mcumgr fs done: access=%s path=%s",
-			access_type_name(acc->access),
-			acc->filename != NULL ? acc->filename : "?");
+		if (fs_active_valid &&
+		    fs_active_access == acc->access &&
+		    strncmp(fs_active_path, acc->filename,
+			    sizeof(fs_active_path) - 1U) == 0) {
+			const bool wasSilent = fs_silent_session;
+
+			if (!wasSilent) {
+				(void)offline_log_event(
+					OFFLINE_LOG_CAT_SYSTEM,
+					OFFLINE_LOG_LEVEL_INF,
+					"mcumgr fs done: access=%s path=%s",
+					access_type_name(acc->access),
+					acc->filename != NULL ?
+					acc->filename : "?");
+			}
+			fs_silent_session = false;
+			if (!wasSilent) {
+				(void)offline_log_sd_release_after_read();
+			}
+			fs_active_valid = false;
+
+			(void)snprintf(fs_suppress_path,
+				       sizeof(fs_suppress_path), "%s",
+				       acc->filename != NULL ?
+				       acc->filename : "");
+			fs_suppress_until_ms =
+				k_uptime_get_32() + FS_DONE_QUIET_WINDOW_MS;
+		}
 	}
 	return MGMT_CB_OK;
 }

@@ -61,6 +61,9 @@ LOG_MODULE_REGISTER(offline_log_sd, CONFIG_LOG_DEFAULT_LEVEL);
 #define OL_MSG_MAX       CONFIG_OFFLINE_LOG_MSG_MAX
 #define OL_MAX_FILE_BYTES ((uint64_t)CONFIG_OFFLINE_LOG_MAX_FILE_KB * 1024U)
 #define OL_MAX_TOTAL_BYTES ((uint64_t)CONFIG_OFFLINE_LOG_MAX_TOTAL_KB * 1024U)
+#define OL_PENDING_MAX_TOTAL_BYTES \
+	((uint64_t)CONFIG_OFFLINE_LOG_PENDING_MAX_TOTAL_KB * 1024U)
+#define OL_PENDING_CLEANUP_MAX_FILES 32U
 #define OL_RETENTION_DAYS CONFIG_OFFLINE_LOG_RETENTION_DAYS
 #define OL_FREE_MIN_KB CONFIG_OFFLINE_LOG_FREE_SPACE_MIN_KB
 #define OL_FREE_MIN_PERCENT CONFIG_OFFLINE_LOG_FREE_SPACE_MIN_PERCENT
@@ -91,21 +94,29 @@ static bool card_mounted;
 static bool file_open;
 static bool pending_mode;    /* current file is under /olog/pending/ */
 static bool time_trusted;
+static bool sd_hold_for_download; /* writer file closed for remote download */
 static uint32_t current_day_tag; /* YYYYMMDD of the open dated file */
 static uint32_t boot_seq;        /* pending boot sequence */
 static uint32_t day_seq;         /* sequence of the open dated file */
 static char current_path[160];
+static char hold_reopen_path[160];
+static bool hold_pending_mode;
+static uint32_t hold_day_tag;
+static bool hold_reopen_valid;
 static struct fs_file_t log_file;
 
 static volatile uint32_t dropped_records;
 static uint64_t total_bytes_written;
 static uint64_t current_file_bytes;
 static uint32_t dirs_removed;
+static uint32_t pending_files_removed;
 static uint32_t last_cleanup_day;
 static uint32_t cleanup_tick_s;
 static uint32_t space_check_tick_s;
 static bool boot_confirm_logged;
 static bool orphan_migrated;
+static struct offline_log_record parked_rec;
+static bool parked_rec_valid;
 
 static K_MUTEX_DEFINE(sd_lock);
 
@@ -367,9 +378,10 @@ static int open_pending_log(void)
 		return rc;
 	}
 
-	if (boot_seq == 0U) {
-		boot_seq = find_next_pending_seq();
-	}
+	/* Pick the next free sequence every time a pending file is opened:
+	 * power cycles (and pending file size rotation) must never overwrite
+	 * or append into an older boot's pending file. */
+	boot_seq = find_next_pending_seq();
 	rc = snprintf(path, sizeof(path), "%s/pending_boot_%06u.log",
 		      dir, boot_seq);
 	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
@@ -489,12 +501,12 @@ static int migrate_pending_to_dated(void)
 {
 #if defined(CONFIG_TIME_MANAGER_SERVICE)
 	char date_tag[16];
-	char time_tag[16];
 	char day_dir[128];
 	char new_path[176];
+	char base_name[64];
+	const char *slash;
 	struct tm tm;
 	int64_t utc_ms;
-	uint32_t seq;
 	int rc;
 
 	if (!file_open || !pending_mode ||
@@ -503,11 +515,17 @@ static int migrate_pending_to_dated(void)
 	}
 	utc_ms_to_local_tm(utc_ms, &tm);
 	format_date_tag(&tm, date_tag, sizeof(date_tag));
-	format_time_tag(&tm, time_tag, sizeof(time_tag));
 
 	write_time_sync_banner();
 	(void)fs_close(&log_file);
 	file_open = false;
+
+	/* Keep the original pending_boot_*.log name so the file remains
+	 * identifiable as having been written before a trusted time source
+	 * was available. */
+	slash = strrchr(current_path, '/');
+	(void)snprintf(base_name, sizeof(base_name), "%s",
+		       slash != NULL ? slash + 1 : current_path);
 
 	rc = snprintf(day_dir, sizeof(day_dir), "%s%s/%s",
 		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
@@ -520,9 +538,8 @@ static int migrate_pending_to_dated(void)
 		return rc;
 	}
 
-	seq = find_next_day_seq(day_dir);
-	rc = snprintf(new_path, sizeof(new_path), "%s/events_%s_%s_%06u.log",
-		      day_dir, date_tag, time_tag, seq);
+	rc = snprintf(new_path, sizeof(new_path), "%s/%s",
+		      day_dir, base_name);
 	if (rc <= 0 || (size_t)rc >= sizeof(new_path)) {
 		return -ENAMETOOLONG;
 	}
@@ -557,7 +574,6 @@ static void migrate_orphan_pending_locked(void)
 	char pending_dir[128];
 	char day_dir[128];
 	char date_tag[16];
-	char time_tag[16];
 	struct fs_dir_t dir;
 	struct tm tm;
 	int64_t utc_ms;
@@ -579,7 +595,6 @@ static void migrate_orphan_pending_locked(void)
 
 	utc_ms_to_local_tm(utc_ms, &tm);
 	format_date_tag(&tm, date_tag, sizeof(date_tag));
-	format_time_tag(&tm, time_tag, sizeof(time_tag));
 	rc = snprintf(day_dir, sizeof(day_dir), "%s%s/%s",
 		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR,
 		      date_tag);
@@ -596,7 +611,6 @@ static void migrate_orphan_pending_locked(void)
 		struct fs_dirent ent;
 		char old_path[176];
 		char new_path[192];
-		uint32_t seq;
 		uint32_t n;
 
 		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
@@ -607,10 +621,9 @@ static void migrate_orphan_pending_locked(void)
 		}
 		(void)snprintf(old_path, sizeof(old_path), "%s/%s",
 			       pending_dir, ent.name);
-		seq = find_next_day_seq(day_dir);
-		(void)snprintf(new_path, sizeof(new_path),
-			       "%s/events_%s_%s_%06u.log",
-			       day_dir, date_tag, time_tag, seq);
+		/* Keep the pending_boot_*.log filename during migration. */
+		(void)snprintf(new_path, sizeof(new_path), "%s/%s",
+			       day_dir, ent.name);
 		if (fs_rename(old_path, new_path) == 0) {
 			LOG_INF("olog: migrated orphan pending %s -> %s",
 				old_path, new_path);
@@ -629,6 +642,90 @@ static void close_log_file(void)
 	file_open = false;
 	pending_mode = false;
 	current_path[0] = '\0';
+}
+
+/*
+ * Called by the MCUmgr file-access hook before a remote download starts.
+ * If the requested file is exactly the log file currently open for appending,
+ * close it (after any in-flight write finishes) so the download reads a
+ * stable snapshot. The writer thread is paused while the file stays closed
+ * and events accumulate in the RAM queue.
+ *
+ * Returns 0 when the file was held/closed, 1 when the path is not the current
+ * open file (nothing to do), or a negative error.
+ */
+int offline_log_sd_hold_open_file_for_read(const char *path)
+{
+	int rc;
+
+	if (path == NULL) {
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	if (card_mounted && file_open &&
+	    strcmp(current_path, path) == 0) {
+		/* Remember where to resume after the download finishes. */
+		(void)snprintf(hold_reopen_path,
+			       sizeof(hold_reopen_path), "%s",
+			       current_path);
+		hold_pending_mode = pending_mode;
+		hold_day_tag = current_day_tag;
+		hold_reopen_valid = true;
+		close_log_file();
+		sd_hold_for_download = true;
+		rc = 0;
+	} else {
+		rc = 1;
+	}
+	k_mutex_unlock(&sd_lock);
+
+	return rc;
+}
+
+/* Re-open the file that was closed for download (append mode, without
+ * rewriting the header) so the writer continues in the same file. */
+static void reopen_after_hold_locked(void)
+{
+	struct fs_dirent ent;
+
+	if (!hold_reopen_valid || hold_reopen_path[0] == '\0' ||
+	    !card_mounted) {
+		hold_reopen_valid = false;
+		return;
+	}
+
+	fs_file_t_init(&log_file);
+	if (fs_open(&log_file, hold_reopen_path,
+		    FS_O_WRITE | FS_O_APPEND) != 0) {
+		LOG_WRN("olog: reopen held file failed, a new file will be "
+			"started on the next record");
+		hold_reopen_valid = false;
+		return;
+	}
+
+	file_open = true;
+	pending_mode = hold_pending_mode;
+	time_trusted = !hold_pending_mode;
+	current_day_tag = hold_day_tag;
+	current_file_bytes = 0U;
+	if (fs_stat(hold_reopen_path, &ent) == 0) {
+		current_file_bytes = ent.size;
+	}
+	(void)snprintf(current_path, sizeof(current_path), "%s",
+		       hold_reopen_path);
+	hold_reopen_valid = false;
+	LOG_INF("olog: resumed appending to %s", current_path);
+}
+
+/* Resume the writer after the remote file transfer finished (or was closed
+ * by the MCUmgr idle timeout): reopen the same file in append mode. */
+void offline_log_sd_release_after_read(void)
+{
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	sd_hold_for_download = false;
+	reopen_after_hold_locked();
+	k_mutex_unlock(&sd_lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -882,6 +979,115 @@ static int delete_one_date_dir_locked(const char *root,
 	return rc;
 }
 
+/*
+ * Capacity guard for the pending directory while no trusted time exists.
+ * Date retention does not cover pending_boot_*.log, so remove the oldest
+ * files when the pending directory exceeds its own cap. The currently open
+ * file is skipped, and at most 32 files are removed per pass to keep the
+ * writer thread stall short.
+ */
+static int pending_cap_cleanup_locked(void)
+{
+	char pending_dir[128];
+	uint32_t removed = 0U;
+	int rc;
+
+	if (!card_mounted) {
+		return 0;
+	}
+
+	rc = snprintf(pending_dir, sizeof(pending_dir), "%s%s/pending",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(pending_dir)) {
+		return 0;
+	}
+	if (ensure_dir(pending_dir) != 0) {
+		return 0;
+	}
+
+	for (;;) {
+		struct fs_dir_t dir;
+		uint64_t total = 0U;
+		char oldest_path[176];
+		uint32_t oldest_seq = 0U;
+		uint64_t oldest_size = 0U;
+		bool have_oldest = false;
+
+		fs_dir_t_init(&dir);
+		if (fs_opendir(&dir, pending_dir) != 0) {
+			return 0;
+		}
+
+		for (;;) {
+			struct fs_dirent ent;
+			char full[176];
+			uint32_t seq;
+
+			if (fs_readdir(&dir, &ent) != 0 ||
+			    ent.name[0] == '\0') {
+				break;
+			}
+			if (sscanf(ent.name, "pending_boot_%u.log", &seq) != 1) {
+				continue;
+			}
+			(void)snprintf(full, sizeof(full), "%s/%s",
+				       pending_dir, ent.name);
+			/* Never delete the file that is open for appending. */
+			if (file_open && strcmp(full, current_path) == 0) {
+				continue;
+			}
+
+			total += ent.size;
+			if (!have_oldest || seq < oldest_seq) {
+				have_oldest = true;
+				oldest_seq = seq;
+				oldest_size = ent.size;
+				(void)snprintf(oldest_path,
+					       sizeof(oldest_path), "%s",
+					       full);
+			}
+		}
+		(void)fs_closedir(&dir);
+
+		if (total <= OL_PENDING_MAX_TOTAL_BYTES || !have_oldest) {
+			if (total > OL_PENDING_MAX_TOTAL_BYTES) {
+				LOG_WRN("olog: pending over cap (%llu KB) but "
+					"no removable pending file",
+					(unsigned long long)(total / 1024U));
+			}
+			return 0;
+		}
+
+		rc = fs_unlink(oldest_path);
+		if (rc != 0) {
+			LOG_ERR("olog: pending cleanup failed to remove "
+				"%s: %d", oldest_path, rc);
+			return 0;
+		}
+		pending_files_removed++;
+		LOG_WRN("olog: pending cap cleanup removed %s", oldest_path);
+		{
+			char text[192];
+
+			(void)snprintf(text, sizeof(text),
+				       "offline log cleanup removed "
+				       "pending_file=%s reason=pending_cap "
+				       "bytes_kb=%llu",
+				       oldest_path,
+				       (unsigned long long)
+				       (oldest_size / 1024U));
+			(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+						     OFFLINE_LOG_LEVEL_WRN,
+						     text);
+		}
+
+		removed++;
+		if (removed >= OL_PENDING_CLEANUP_MAX_FILES) {
+			return 0;
+		}
+	}
+}
+
 static int cleanup_locked(void)
 {
 	char root[160];
@@ -1051,11 +1257,18 @@ static void maintenance_locked(void)
 		}
 	}
 	if (run_cleanup && card_mounted) {
+		cleanup_tick_s = 0U;
+#if defined(CONFIG_TIME_MANAGER_SERVICE)
 		if (time_trusted) {
 			last_cleanup_day = today_tag;
+			(void)cleanup_locked();
+		} else
+#endif
+		{
+			/* No trusted time: date retention does not apply, so
+			 * enforce the independent pending-directory cap. */
+			(void)pending_cap_cleanup_locked();
 		}
-		cleanup_tick_s = 0U;
-		(void)cleanup_locked();
 	}
 
 #if defined(CONFIG_MCUBOOT_IMG_MANAGER)
@@ -1124,11 +1337,34 @@ static void ol_writer_fn(void *p1, void *p2, void *p3)
 		}
 
 		k_mutex_lock(&sd_lock, K_FOREVER);
+		if (sd_hold_for_download) {
+			/* Remote download holds the current file closed; keep
+			 * records in the RAM queue (or parked) until release.
+			 */
+			k_mutex_unlock(&sd_lock);
+			k_sleep(K_MSEC(50));
+			continue;
+		}
+
 		maintenance_locked();
 		if (card_mounted &&
 		    disk_access_status(CONFIG_OFFLINE_LOG_DISK_NAME) != 0) {
 			close_log_file();
 			card_mounted = false;
+			k_mutex_unlock(&sd_lock);
+			continue;
+		}
+
+		if (parked_rec_valid) {
+			/* A record dequeued just before the download hold was
+			 * parked here to preserve ordering. */
+			rec = parked_rec;
+			parked_rec_valid = false;
+			if (write_record_locked(&rec) != 0) {
+				LOG_ERR("olog: write failed, card may be gone");
+				close_log_file();
+				card_mounted = false;
+			}
 			k_mutex_unlock(&sd_lock);
 			continue;
 		}
@@ -1140,6 +1376,14 @@ static void ol_writer_fn(void *p1, void *p2, void *p3)
 		}
 
 		k_mutex_lock(&sd_lock, K_FOREVER);
+		if (sd_hold_for_download) {
+			/* Hold started between the check and the dequeue;
+			 * park this record and wait for the release. */
+			parked_rec = rec;
+			parked_rec_valid = true;
+			k_mutex_unlock(&sd_lock);
+			continue;
+		}
 		if (write_record_locked(&rec) != 0) {
 			LOG_ERR("olog: write failed, card may be gone");
 			close_log_file();
@@ -1195,6 +1439,21 @@ int offline_log_sd_sync(void)
 	struct offline_log_record rec;
 	int rc = 0;
 
+	/* If a remote download currently holds the writer file closed, wait
+	 * for the transfer to finish (MCUmgr also auto-closes idle transfers)
+	 * so the queued records can be flushed to SD. */
+	for (;;) {
+		bool hold;
+
+		k_mutex_lock(&sd_lock, K_FOREVER);
+		hold = sd_hold_for_download;
+		k_mutex_unlock(&sd_lock);
+		if (!hold) {
+			break;
+		}
+		k_sleep(K_MSEC(50));
+	}
+
 	k_mutex_lock(&sd_lock, K_FOREVER);
 	while (k_msgq_get(&ol_msgq, &rec, K_NO_WAIT) == 0) {
 		rc = write_record_locked(&rec);
@@ -1231,6 +1490,7 @@ void offline_log_sd_get_status(struct offline_log_status *out)
 	out->dropped = dropped_records;
 	out->bytes_written = total_bytes_written;
 	out->files_removed = dirs_removed;
+	out->pending_files_removed = pending_files_removed;
 	if (card_mounted && sd_space_kb(&free_kb, &total_kb) == 0) {
 		out->free_kb = free_kb;
 		out->total_kb = total_kb;
@@ -1288,6 +1548,91 @@ int offline_log_sd_delete_date_dir(const char *date_tag)
 			       "offline log cleanup manual delete failed "
 			       "date_dir=%s rc=%d",
 			       date_tag, rc);
+		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+					     OFFLINE_LOG_LEVEL_ERR, text);
+	}
+	k_mutex_unlock(&sd_lock);
+	return rc;
+}
+
+int offline_log_sd_delete_file(const char *path)
+{
+	char prefix[96];
+	char full[192];
+	char text[256];
+	struct fs_dirent ent;
+	size_t prefix_len;
+	int rc;
+
+	if (path == NULL || path[0] == '\0') {
+		return -EINVAL;
+	}
+
+	rc = snprintf(prefix, sizeof(prefix), "%s%s/",
+		      sd_mount->mnt_point, CONFIG_OFFLINE_LOG_BASE_DIR);
+	if (rc <= 0 || (size_t)rc >= sizeof(prefix)) {
+		return -ENAMETOOLONG;
+	}
+	prefix_len = (size_t)rc;
+
+	/* Accept the full list path, or a path relative to the olog root. */
+	if (strncmp(path, prefix, prefix_len) == 0) {
+		(void)snprintf(full, sizeof(full), "%s", path);
+	} else {
+		const char *rel = path;
+
+		while (*rel == '/') {
+			rel++;
+		}
+		(void)snprintf(full, sizeof(full), "%s%s", prefix, rel);
+	}
+
+	/* Path whitelist: must stay inside /olog and point at one file. */
+	if (strncmp(full, prefix, prefix_len) != 0 ||
+	    strstr(full, "/../") != NULL ||
+	    full[prefix_len] == '\0') {
+		return -EACCES;
+	}
+
+	k_mutex_lock(&sd_lock, K_FOREVER);
+	if (!card_mounted) {
+		k_mutex_unlock(&sd_lock);
+		return -ENODEV;
+	}
+
+	/* Never remove the file currently being appended... */
+	if (file_open && strcmp(current_path, full) == 0) {
+		k_mutex_unlock(&sd_lock);
+		return -EBUSY;
+	}
+	/* ...or a file that is closed only because a download is reading it. */
+	if (sd_hold_for_download && hold_reopen_valid &&
+	    strcmp(hold_reopen_path, full) == 0) {
+		k_mutex_unlock(&sd_lock);
+		return -EBUSY;
+	}
+
+	rc = fs_stat(full, &ent);
+	if (rc != 0) {
+		k_mutex_unlock(&sd_lock);
+		return rc;
+	}
+	if (ent.type == FS_DIR_ENTRY_DIR) {
+		k_mutex_unlock(&sd_lock);
+		return -EISDIR;
+	}
+
+	rc = fs_unlink(full);
+	if (rc == 0) {
+		(void)snprintf(text, sizeof(text),
+			       "offline log file removed path=%s reason=manual",
+			       full);
+		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
+					     OFFLINE_LOG_LEVEL_INF, text);
+	} else {
+		(void)snprintf(text, sizeof(text),
+			       "offline log file remove failed path=%s rc=%d",
+			       full, rc);
 		(void)offline_log_sd_enqueue(OFFLINE_LOG_CAT_SYSTEM,
 					     OFFLINE_LOG_LEVEL_ERR, text);
 	}

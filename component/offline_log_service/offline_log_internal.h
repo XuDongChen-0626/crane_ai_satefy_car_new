@@ -35,6 +35,15 @@ void offline_log_sd_get_status(struct offline_log_status *out);
 /** Recursively delete one date directory (shell cleanup). */
 int offline_log_sd_delete_date_dir(const char *date_tag);
 
+/** Delete one offline log file (path may be full or relative to /olog). */
+int offline_log_sd_delete_file(const char *path);
+
+/** Close the currently open log file if it matches path (remote download). */
+int offline_log_sd_hold_open_file_for_read(const char *path);
+
+/** Resume the writer after the remote file transfer finished. */
+void offline_log_sd_release_after_read(void);
+
 #ifdef __cplusplus
 }
 #endif
