@@ -1,8 +1,13 @@
 ﻿/*
  * car_rtc.c - host time sync, RTC power schedule and STANDBY handling.
  * Historically named car_gps.c (ported from app_gps.c); GPS hardware is no
- * longer used, only the RTC/standby features remain. The RTC keeps Beijing
- * wall-clock time (same convention as the original firmware).
+ * longer used, only the RTC/standby features remain.
+ *
+ * Time convention: the internal RTC stores UTC, matching time_manager_service
+ * (rtc_backend_inside_rtc). Calibration registers H1/H2/H3 and power-on/off
+ * schedule registers (H4/H5) use Beijing wall-clock time (UTC+8); the current
+ * time is exposed through input registers I7/I8/I9 (year, month<<8|day,
+ * hour<<8|minute). The alarm used for hard standby is programmed in UTC.
  */
 #include "car_rtc.h"
 
@@ -11,8 +16,8 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/rtc.h>
-#include <zephyr/drivers/bbram.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/timeutil.h>
 
 #include "system_def.h"
 #include "modbus_data_model.h"
@@ -20,42 +25,163 @@
 #include "board.h"
 #include "osal_zephyr.h"
 #include "offline_log_service.h"
+#if defined(CONFIG_TIME_RTC_TRUST_STORE)
+#include "rtc_trust_store.h"
+#endif
+#if defined(CONFIG_TIME_SOURCE_RTC)
+#include "time_source_rtc.h"
+#endif
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_rtc, CONFIG_LOG_DEFAULT_LEVEL);
 
+#include <time.h>
+
 
 #define CAR_RTC_DEV   DEVICE_DT_GET(DT_NODELABEL(rtc))
-#define CAR_BBRAM_DEV DEVICE_DT_GET(DT_NODELABEL(bbram))
 
 /* Alarm B is id 1 in the Zephyr STM32 RTC driver (id 0 = Alarm A). */
 #define CAR_RTC_ALARM_B_ID 1U
-/* RTC_BKP_DR1 = second 32-bit backup register (offset 4 from BKP base). */
-#define CAR_RTC_BKP_DR1_OFFSET 4U
 
-static uint8_t s_gps_synced;
+#define BEIJING_UTC_OFFSET_HOURS 8
+#define BEIJING_UTC_OFFSET_SECONDS (BEIJING_UTC_OFFSET_HOURS * 3600)
 
-static uint8_t rtc_bkp_read_magic(void)
+#if defined(CONFIG_TIME_RTC_MIN_VALID_UNIX_TIME)
+#define CAR_RTC_MIN_VALID_UNIX_S ((int64_t)CONFIG_TIME_RTC_MIN_VALID_UNIX_TIME)
+#else
+#define CAR_RTC_MIN_VALID_UNIX_S ((int64_t)1704067200) /* 2024-01-01 UTC */
+#endif
+
+/* Calibration command registers are "one-shot full calibration" inputs.
+ * H1/H2 use 0 as the not-written default (0 is never a valid year/month-day);
+ * H3 cannot use 0 because 00:00 is a valid time, so 0xFFFF marks "unset".
+ * A partially written command is cleared after RTC_CAL_TIMEOUT_MS. */
+#define RTC_CAL_YEAR_DEFAULT      0U
+#define RTC_CAL_MONTH_DAY_DEFAULT 0U
+#define RTC_CAL_HHMM_DEFAULT      0xFFFFU
+#define RTC_CAL_TIMEOUT_MS        (60U * 1000U)
+
+/* The rtc_trust_store record is the single "RTC has been fully calibrated"
+ * indicator now; the legacy BBRAM magic is gone. */
+static bool rtc_trust_is_valid(void)
 {
-	uint32_t magic = 0U;
-
-	if (!device_is_ready(CAR_BBRAM_DEV)) {
-		return 0U;
-	}
-	if (bbram_read(CAR_BBRAM_DEV, CAR_RTC_BKP_DR1_OFFSET,
-		       sizeof(magic), (uint8_t *)&magic) != 0) {
-		return 0U;
-	}
-	return (magic == RTC_BKP_MAGIC_NUMBER) ? 1U : 0U;
+#if defined(CONFIG_TIME_RTC_TRUST_STORE)
+	return rtc_trust_store_is_valid();
+#else
+	return true;
+#endif
 }
 
-static void rtc_bkp_write_magic(void)
+static uint8_t bj_hour_to_utc_hour(uint8_t bj_hour)
 {
-	uint32_t magic = RTC_BKP_MAGIC_NUMBER;
+	return (uint8_t)((bj_hour + 24U - BEIJING_UTC_OFFSET_HOURS) % 24U);
+}
 
-	if (device_is_ready(CAR_BBRAM_DEV)) {
-		(void)bbram_write(CAR_BBRAM_DEV, CAR_RTC_BKP_DR1_OFFSET,
-				  sizeof(magic), (uint8_t *)&magic);
+static uint8_t utc_hour_to_bj_hour(uint8_t utc_hour)
+{
+	return (uint8_t)((utc_hour + BEIJING_UTC_OFFSET_HOURS) % 24U);
+}
+
+static int rtc_get_unix_s(int64_t *unix_s)
+{
+	struct rtc_time rtc_tm;
+	struct tm tm_utc;
+
+	if (unix_s == NULL || rtc_get_time(CAR_RTC_DEV, &rtc_tm) != 0) {
+		return -EIO;
 	}
+
+	tm_utc = (struct tm) {
+		.tm_sec = rtc_tm.tm_sec,
+		.tm_min = rtc_tm.tm_min,
+		.tm_hour = rtc_tm.tm_hour,
+		.tm_mday = rtc_tm.tm_mday,
+		.tm_mon = rtc_tm.tm_mon,
+		.tm_year = rtc_tm.tm_year,
+		.tm_isdst = 0,
+	};
+	*unix_s = timeutil_timegm64(&tm_utc);
+
+	return 0;
+}
+
+static int rtc_get_beijing_time(struct tm *bj_out)
+{
+	int64_t unix_s = 0;
+	time_t bj_time;
+
+	if (bj_out == NULL || rtc_get_unix_s(&unix_s) != 0) {
+		return -EIO;
+	}
+
+	bj_time = (time_t)(unix_s + BEIJING_UTC_OFFSET_SECONDS);
+	if (gmtime_r(&bj_time, bj_out) == NULL) {
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* I7 = year, I8 = (month<<8)|day, I9 = (hour<<8)|minute (Beijing). */
+static void rtc_update_display_regs(void)
+{
+	struct tm bj;
+
+	if (rtc_get_beijing_time(&bj) != 0) {
+		return;
+	}
+
+	(void)modbus_data_model_write_input(
+		INPUT_REG_RTC_YEAR, (uint16_t)(bj.tm_year + 1900));
+	(void)modbus_data_model_write_input(
+		INPUT_REG_RTC_MONTH_DAY,
+		(uint16_t)(((bj.tm_mon + 1) << 8) | bj.tm_mday));
+	(void)modbus_data_model_write_input(
+		INPUT_REG_RTC_TIME_HHMM,
+		(uint16_t)((bj.tm_hour << 8) | bj.tm_min));
+}
+
+static int rtc_set_from_unix_s(int64_t unix_s)
+{
+	time_t time_s = (time_t)unix_s;
+	struct tm tm_utc;
+	struct rtc_time rtc_tm;
+
+	if (unix_s < CAR_RTC_MIN_VALID_UNIX_S ||
+	    gmtime_r(&time_s, &tm_utc) == NULL) {
+		return -EINVAL;
+	}
+
+	rtc_tm = (struct rtc_time) {
+		.tm_sec = tm_utc.tm_sec,
+		.tm_min = tm_utc.tm_min,
+		.tm_hour = tm_utc.tm_hour,
+		.tm_mday = tm_utc.tm_mday,
+		.tm_mon = tm_utc.tm_mon,
+		.tm_year = tm_utc.tm_year,
+		.tm_wday = tm_utc.tm_wday,
+		.tm_yday = tm_utc.tm_yday,
+		.tm_isdst = 0,
+		.tm_nsec = 0,
+	};
+
+	return rtc_set_time(CAR_RTC_DEV, &rtc_tm);
+}
+
+/* Refresh time_manager with the RTC value just written and (re)create the
+ * trust record. Only meaningful once the RTC date is valid. */
+static void rtc_refresh_time_manager_trust(int64_t unix_s)
+{
+#if defined(CONFIG_TIME_RTC_TRUST_STORE) && defined(CONFIG_TIME_SOURCE_RTC)
+	if (unix_s < CAR_RTC_MIN_VALID_UNIX_S) {
+		return;
+	}
+
+	if (rtc_trust_store_mark_valid(RTC_TRUST_SOURCE_MANUAL, unix_s) == 0) {
+		(void)time_source_rtc_refresh();
+	}
+#else
+	(void)unix_s;
+#endif
 }
 
 static void print_internal_rtc_time(void)
@@ -66,68 +192,142 @@ static void print_internal_rtc_time(void)
 		LOG_ERR("[RTC] rtc_get_time failed");
 		return;
 	}
-	LOG_INF("[RTC] Internal Beijing Time: %02d:%02d:%02d",
-	     tm.tm_hour, tm.tm_min, tm.tm_sec);
+	LOG_INF("[RTC] Internal UTC Time: %02d:%02d:%02d, "
+		"Beijing Time: %02d:%02d:%02d",
+		tm.tm_hour, tm.tm_min, tm.tm_sec,
+		utc_hour_to_bj_hour((uint8_t)tm.tm_hour),
+		tm.tm_min, tm.tm_sec);
 }
 
-static void sync_time_from_host(uint16_t host_time_hhmm)
+static bool host_calendar_date_valid(uint16_t year, uint16_t month_day)
 {
-	struct rtc_time tm = {0};
-	uint8_t target_hour = (uint8_t)((host_time_hhmm >> 8) & 0xFFU);
-	uint8_t target_minute = (uint8_t)(host_time_hhmm & 0xFFU);
+	static const uint8_t days_in_month[] = {
+		31U, 28U, 31U, 30U, 31U, 30U,
+		31U, 31U, 30U, 31U, 30U, 31U,
+	};
+	uint8_t month = (uint8_t)(month_day >> 8);
+	uint8_t day = (uint8_t)(month_day & 0xFFU);
+	bool leap;
+	uint8_t max_day;
 
-	(void)rtc_get_time(CAR_RTC_DEV, &tm);
-	tm.tm_hour = target_hour;
-	tm.tm_min = target_minute;
-	tm.tm_sec = 0;
-
-	if (rtc_set_time(CAR_RTC_DEV, &tm) != 0) {
-		LOG_ERR("[RTC] rtc_set_time failed");
-		return;
+	if (year < 2000U || year > 2099U || month < 1U || month > 12U) {
+		return false;
 	}
 
-	rtc_bkp_write_magic();
-	s_gps_synced = 1U;
-	LOG_INF("[RTC] Time synced from Host: %02d:%02d",
-	     target_hour, target_minute);
+	leap = (year % 4U == 0U) &&
+	       (year % 100U != 0U || year % 400U == 0U);
+	max_day = days_in_month[month - 1U];
+	if (month == 2U && leap) {
+		max_day++;
+	}
+
+	return day >= 1U && day <= max_day;
+}
+
+static bool host_hhmm_valid(uint16_t hhmm)
+{
+	return ((hhmm >> 8) & 0xFFU) <= 23U && (hhmm & 0xFFU) <= 59U;
+}
+
+/* Convert host Beijing wall-clock fields (seconds forced to 0) to UTC unix. */
+static bool host_cal_fields_to_unix(uint16_t year, uint16_t month_day,
+				    uint16_t hhmm, int64_t *unix_s)
+{
+	struct tm bj_tm;
+	int64_t bj_as_utc;
+
+	if (unix_s == NULL || !host_calendar_date_valid(year, month_day) ||
+	    !host_hhmm_valid(hhmm)) {
+		return false;
+	}
+
+	bj_tm = (struct tm) {
+		.tm_year = (int)year - 1900,
+		.tm_mon = (int)((month_day >> 8) & 0xFFU) - 1,
+		.tm_mday = (int)(month_day & 0xFFU),
+		.tm_hour = (int)((hhmm >> 8) & 0xFFU),
+		.tm_min = (int)(hhmm & 0xFFU),
+		.tm_sec = 0,
+		.tm_isdst = 0,
+	};
+
+	/* timeutil_timegm64() interprets the fields as UTC; Beijing is UTC+8,
+	 * so the real UTC instant is eight hours earlier.
+	 */
+	bj_as_utc = timeutil_timegm64(&bj_tm);
+	*unix_s = bj_as_utc - BEIJING_UTC_OFFSET_SECONDS;
+
+	return *unix_s >= CAR_RTC_MIN_VALID_UNIX_S;
+}
+
+/* Full calibration over H1 (year), H2 (month<<8|day), H3 (hour<<8|minute),
+ * all in Beijing time. Seconds are always set to 0.
+ * Returns 0 on success so the caller can consume the calibration command. */
+static int sync_date_time_from_host(uint16_t cal_year, uint16_t cal_month_day,
+				    uint16_t cal_hhmm)
+{
+	int64_t unix_s = 0;
+
+	if (!host_cal_fields_to_unix(cal_year, cal_month_day, cal_hhmm,
+				     &unix_s)) {
+		LOG_WRN("[RTC] Invalid host calibration: year=%u md=%04X "
+			"hhmm=%04X", cal_year, cal_month_day, cal_hhmm);
+		return -EINVAL;
+	}
+
+	if (rtc_set_from_unix_s(unix_s) != 0) {
+		LOG_ERR("[RTC] rtc date/time set failed");
+		return -EIO;
+	}
+
+	LOG_INF("[RTC] Date/Time synced from Host (Beijing): "
+		"%04u-%02u-%02u %02u:%02u:00",
+		cal_year, (cal_month_day >> 8) & 0xFFU,
+		cal_month_day & 0xFFU,
+		(cal_hhmm >> 8) & 0xFFU, cal_hhmm & 0xFFU);
 	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 				OFFLINE_LOG_LEVEL_INF,
-				"RTC time synced from host hhmm=%04X",
-				host_time_hhmm);
+				"RTC date/time synced from host "
+				"%04u-%02u-%02u %02u:%02u:00 (Beijing)",
+				cal_year, (cal_month_day >> 8) & 0xFFU,
+				cal_month_day & 0xFFU,
+				(cal_hhmm >> 8) & 0xFFU,
+				cal_hhmm & 0xFFU);
+
+	rtc_refresh_time_manager_trust(unix_s);
+	return 0;
 }
 
 static void rtc_power_init(void)
 {
 	uint16_t current_off_time = 0U;
-	struct rtc_time tm = {0};
 
 	LOG_INF("[PWR] System Boot");
 
 	if (pwr_wakeup_from_standby()) {
 		LOG_INF("[PWR] from hard standby");
 		pwr_clear_standby_flag();
-		s_gps_synced = 1U;
 		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 					OFFLINE_LOG_LEVEL_INF,
 					"wakeup from STM32 standby "
 					"(RTC alarm B triggered)");
 	} else {
 		LOG_INF("[PWR] cold start");
-		if (rtc_bkp_read_magic()) {
-			LOG_INF("[PWR] RTC time is valid (Coin Cell active)!");
-			s_gps_synced = 1U;
+		if (rtc_trust_is_valid()) {
+			LOG_INF("[PWR] RTC time trusted (trust record valid)");
 			print_internal_rtc_time();
 			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 						OFFLINE_LOG_LEVEL_INF,
 						"cold start with valid RTC "
-						"backup time");
+						"trust record");
 		} else {
-			LOG_INF("[PWR] RTC time invalid, waiting for host sync...");
-			s_gps_synced = 0U;
+			LOG_WRN("[PWR] No trusted RTC time, waiting for host "
+				"full calibration...");
 			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 						OFFLINE_LOG_LEVEL_WRN,
 						"cold start without valid RTC "
-						"time, waiting for host sync");
+						"time, waiting for host "
+						"full calibration");
 		}
 	}
 
@@ -151,24 +351,19 @@ static void rtc_power_init(void)
 					POWER_ON_DEFAULT & 0xFFU);
 	}
 
-	if (rtc_get_time(CAR_RTC_DEV, &tm) == 0) {
-		uint16_t now_hhmm =
-			(uint16_t)(((uint8_t)tm.tm_hour << 8) | (uint8_t)tm.tm_min);
-		(void)modbus_data_model_write_holding(HOLDING_REG_RTC_TIME, now_hhmm);
-		LOG_INF("[PWR] Init RTC to Modbus reg: %02d:%02d",
-		     tm.tm_hour, tm.tm_min);
-	}
-
+	/* Publish current Beijing date/time on the input registers. */
+	rtc_update_display_regs();
 }
 
-static void set_alarm_b(uint8_t local_h, uint8_t local_m)
+/* local_h/local_m are Beijing time; the RTC/alarm counters are UTC. */
+static void set_alarm_b(uint8_t beijing_h, uint8_t beijing_m)
 {
 	struct rtc_time alarm = {0};
 	uint16_t mask = RTC_ALARM_TIME_MASK_HOUR | RTC_ALARM_TIME_MASK_MINUTE |
 			RTC_ALARM_TIME_MASK_SECOND;
 
-	alarm.tm_hour = local_h;
-	alarm.tm_min = local_m;
+	alarm.tm_hour = bj_hour_to_utc_hour(beijing_h);
+	alarm.tm_min = beijing_m;
 	alarm.tm_sec = 0;
 
 	if (rtc_alarm_set_time(CAR_RTC_DEV, CAR_RTC_ALARM_B_ID, mask,
@@ -176,21 +371,18 @@ static void set_alarm_b(uint8_t local_h, uint8_t local_m)
 		LOG_ERR("[RTC] Alarm B SET FAILED!");
 		return;
 	}
-	LOG_INF("[RTC] Standby Alarm B set: %02d:%02d", local_h, local_m);
+	LOG_INF("[RTC] Standby Alarm B set (Beijing): %02d:%02d",
+		beijing_h, beijing_m);
 	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 				OFFLINE_LOG_LEVEL_INF,
 				"RTC standby alarm B armed for %02u:%02u",
-				local_h, local_m);
+				beijing_h, beijing_m);
 }
 
 static void enter_standby(void)
 {
-	if (!rtc_bkp_read_magic()) {
-		LOG_ERR("[PWR-ERR] Backup domain invalid, magic lost");
-		return;
-	}
-	if (!s_gps_synced) {
-		LOG_ERR("[PWR-ERR] RTC never synced, abort standby");
+	if (!rtc_trust_is_valid()) {
+		LOG_ERR("[PWR-ERR] RTC not trusted, abort standby");
 		return;
 	}
 
@@ -211,42 +403,142 @@ static void enter_standby(void)
 static void rtc_power_schedule_check(void)
 {
 	struct rtc_time tm = {0};
-	uint16_t reg_time = 0U;
+	uint16_t reg_time = RTC_CAL_HHMM_DEFAULT;
+	uint16_t cal_year = RTC_CAL_YEAR_DEFAULT;
+	uint16_t cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
 	uint16_t off_hhmm = 0U;
 	uint16_t on_hhmm = 0U;
 	uint16_t now_hhmm;
-	int16_t now_minutes;
-	int16_t reg_minutes;
-	int16_t diff;
 	uint8_t beijing_h;
 	uint8_t beijing_m;
 	bool is_standby_flag = false;
+	bool cal_complete;
+	bool cal_pending;
+	bool cal_changed;
+	bool cal_applied = false;
 	static uint16_t last_trigger_hhmm = 0xFFFFU;
+	static uint16_t prev_cal_year = RTC_CAL_YEAR_DEFAULT;
+	static uint16_t prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
+	static uint16_t prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
+	static uint32_t cal_pending_since_ms;
 
 	if (rtc_get_time(CAR_RTC_DEV, &tm) != 0) {
 		return;
 	}
 
-	beijing_h = (uint8_t)tm.tm_hour;
+	beijing_h = utc_hour_to_bj_hour((uint8_t)tm.tm_hour);
 	beijing_m = (uint8_t)tm.tm_min;
 	now_hhmm = (uint16_t)((beijing_h << 8) | beijing_m);
 
-	/* Host forced time write detection (diff >= 2 minutes). */
+	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_YEAR,
+					    &cal_year);
+	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_MONTH_DAY,
+					    &cal_month_day);
 	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_TIME, &reg_time);
-	now_minutes = (int16_t)(beijing_h * 60 + beijing_m);
-	reg_minutes = (int16_t)(((reg_time >> 8) & 0xFFU) * 60 + (reg_time & 0xFFU));
-	diff = (int16_t)abs(reg_minutes - now_minutes);
-	if (diff > 720) {
-		diff = (int16_t)(1440 - diff);
-	}
-	if (diff >= 2) {
-		sync_time_from_host(reg_time);
-		now_hhmm = reg_time;
+
+	/*
+	 * Full-calibration command (H1/H2/H3). The host may write the three
+	 * registers one by one; calibration executes only when every register
+	 * left its "not written" default and the resulting date/time is valid.
+	 * H3 cannot use 0 as default because 00:00 is valid, so 0xFFFF means
+	 * "unset". A partial command is abandoned after 60 s to prevent a
+	 * stale half-command from being completed much later.
+	 */
+	cal_complete =
+		cal_year != RTC_CAL_YEAR_DEFAULT &&
+		cal_month_day != RTC_CAL_MONTH_DAY_DEFAULT &&
+		reg_time != RTC_CAL_HHMM_DEFAULT &&
+		host_calendar_date_valid(cal_year, cal_month_day) &&
+		host_hhmm_valid(reg_time);
+
+	cal_changed = cal_year != prev_cal_year ||
+		      cal_month_day != prev_cal_month_day ||
+		      reg_time != prev_cal_hhmm;
+
+	if (cal_complete) {
+		if (sync_date_time_from_host(cal_year, cal_month_day,
+					     reg_time) == 0) {
+			cal_applied = true;
+			/* Consume the one-shot command registers. */
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_YEAR,
+				RTC_CAL_YEAR_DEFAULT);
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_MONTH_DAY,
+				RTC_CAL_MONTH_DAY_DEFAULT);
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_TIME,
+				RTC_CAL_HHMM_DEFAULT);
+			prev_cal_year = RTC_CAL_YEAR_DEFAULT;
+			prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
+			prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
+			cal_pending_since_ms = 0U;
+		} else {
+			/* All fields set but rejected (e.g. before 2024):
+			 * keep pending so the host can correct them. */
+			cal_pending = true;
+		}
+	} else {
+		cal_pending =
+			cal_year != RTC_CAL_YEAR_DEFAULT ||
+			cal_month_day != RTC_CAL_MONTH_DAY_DEFAULT ||
+			reg_time != RTC_CAL_HHMM_DEFAULT;
 	}
 
-	(void)modbus_data_model_write_holding(HOLDING_REG_RTC_TIME, now_hhmm);
+	if (!cal_applied && cal_pending) {
+		if (cal_changed || cal_pending_since_ms == 0U) {
+			cal_pending_since_ms = k_uptime_get_32();
+		}
+		prev_cal_year = cal_year;
+		prev_cal_month_day = cal_month_day;
+		prev_cal_hhmm = reg_time;
 
-	if (!rtc_bkp_read_magic()) {
+		if (k_uptime_get_32() - cal_pending_since_ms >=
+		    RTC_CAL_TIMEOUT_MS) {
+			LOG_WRN("[RTC] Incomplete calibration abandoned after "
+				"%u s, H1..H3 cleared",
+				RTC_CAL_TIMEOUT_MS / 1000U);
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_POWER,
+				OFFLINE_LOG_LEVEL_WRN,
+				"RTC calibration abandoned (incomplete), "
+				"registers cleared");
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_YEAR,
+				RTC_CAL_YEAR_DEFAULT);
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_MONTH_DAY,
+				RTC_CAL_MONTH_DAY_DEFAULT);
+			(void)modbus_data_model_write_holding(
+				HOLDING_REG_RTC_TIME,
+				RTC_CAL_HHMM_DEFAULT);
+			cal_pending_since_ms = 0U;
+			prev_cal_year = RTC_CAL_YEAR_DEFAULT;
+			prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
+			prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
+		}
+	} else if (!cal_applied) {
+		cal_pending_since_ms = 0U;
+		prev_cal_year = RTC_CAL_YEAR_DEFAULT;
+		prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
+		prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
+	}
+
+	if (cal_applied) {
+		/* Refresh local time after applying the calibration. */
+		if (rtc_get_time(CAR_RTC_DEV, &tm) == 0) {
+			beijing_h =
+				utc_hour_to_bj_hour((uint8_t)tm.tm_hour);
+			beijing_m = (uint8_t)tm.tm_min;
+			now_hhmm =
+				(uint16_t)((beijing_h << 8) | beijing_m);
+		}
+	}
+
+	/* Publish current Beijing date/time on the input registers. */
+	rtc_update_display_regs();
+
+	if (!rtc_trust_is_valid()) {
 		return;
 	}
 

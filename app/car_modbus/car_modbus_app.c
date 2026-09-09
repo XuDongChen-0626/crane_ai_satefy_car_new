@@ -131,9 +131,9 @@ static struct modbus_data_model_input input_register_table[] __dtcm_data_section
 	INPUT_ROW(4U, 0U),   /* compile MMDD */
 	INPUT_ROW(5U, 0U),   /* compile HHMM */
 	INPUT_ROW(6U, CAR_CRANE_TYPE_DEFAULT), /* crane type */
-	INPUT_ROW(7U, 0U),
-	INPUT_ROW(8U, 0U),
-	INPUT_ROW(9U, 0U),
+	INPUT_ROW(7U, 0U),        /* current year (Beijing) */
+	INPUT_ROW(8U, 0U),        /* current month<<8|day */
+	INPUT_ROW(9U, 0U),        /* current hour<<8|minute */
 	INPUT_ROW(10U, 0U),
 	INPUT_ROW(11U, 0U),
 	INPUT_ROW(12U, 0U),
@@ -185,9 +185,12 @@ static struct modbus_data_model_input input_register_table[] __dtcm_data_section
 
 static struct modbus_data_model_holding holding_register_table[] __dtcm_data_section = {
 	HOLDING_ROW(0U, 0U),
-	HOLDING_ROW(1U, 0U),
-	HOLDING_ROW(2U, 0U),
-	HOLDING_ROW(3U, 0U),   /* RTC time (HHMM) */
+	{ .name = "H1", .addr = HOLDING_REG_RTC_YEAR, .default_value = 0U,
+	  .flags = MODBUS_REG_ACCESS_RW },  /* RTC cal year (e.g. 2026) */
+	{ .name = "H2", .addr = HOLDING_REG_RTC_MONTH_DAY, .default_value = 0U,
+	  .flags = MODBUS_REG_ACCESS_RW },  /* RTC cal month<<8|day */
+	/* RTC calibration time (HHMM); 0x0000 = 00:00 valid, 0xFFFF = unset */
+	HOLDING_ROW(3U, 0xFFFFU),
 	{ .name = "H4", .addr = HOLDING_REG_POWER_ON_TIME, .default_value = 0U,
 	  .flags = MODBUS_REG_ACCESS_RW_PERSISTENT },  /* user power-on time */
 	{ .name = "H5", .addr = HOLDING_REG_POWER_OFF_TIME, .default_value = 0U,

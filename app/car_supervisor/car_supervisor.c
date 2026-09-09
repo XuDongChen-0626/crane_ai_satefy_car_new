@@ -146,7 +146,7 @@ static void set_bridge_power(bool on)
 
 #define NETDEV_FAIL_BEFORE_CYCLE 10U    /* ~10 s of failed probes */
 #define NETDEV_MAX_RESTARTS      5U     /* auto restart attempts */
-#define NETDEV_POWER_OFF_MS      2000U
+#define NETDEV_POWER_OFF_MS      5000U
 
 struct netdev_guard {
 	const char *name;
@@ -458,14 +458,38 @@ static void net_probe_logic(void)
 	}
 
 	if (k_uptime_get() < netdev_shared_grace_until_ms) {
-		/* Keep health events alive during device boot-up so no false
-		 * offline is recorded while CCTV/bridge are still starting.
+		/* Power-on grace: probe normally, but never power-cycle or mark
+		 * abnormal while the remote device may still be booting. Health
+		 * events are kept alive so no false offline is recorded.
 		 */
-		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+		network_manager_service_get_status(&net_st);
+		if (net_st.carrier_up) {
+			if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
+				sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+			} else {
+				sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+				LOG_INF_RATELIMIT("CCTV still booting "
+						  "(power-on grace)");
+			}
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+			if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
+				sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+			} else {
+				sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+				LOG_INF_RATELIMIT("bridge still booting "
+						  "(power-on grace)");
+			}
 #endif
-		LOG_INF_RATELIMIT("Waiting for CCTV/bridge power-on grace");
+		} else {
+			/* Local link down: cannot judge the remote devices;
+			 * keep their health events alive instead. */
+			sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+			sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+#endif
+			LOG_ERR_RATELIMIT("Ethernet carrier down during grace, "
+					  "skip CCTV/bridge probes");
+		}
 		return;
 	}
 

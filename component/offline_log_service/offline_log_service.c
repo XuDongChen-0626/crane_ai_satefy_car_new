@@ -12,6 +12,7 @@
 
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
+#include <zephyr/linker/section_tags.h>
 #include <zephyr/logging/log.h>
 
 #include <zephyr/app_version.h>
@@ -33,12 +34,48 @@
 #endif
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 LOG_MODULE_REGISTER(offline_log, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define OL_MSG_MAX CONFIG_OFFLINE_LOG_MSG_MAX
+
+#if defined(CONFIG_FAULT_DUMP_SERVICE)
+/*
+ * Keep the fault record available for `faultdump show` while making sure the
+ * same retained fatal is written into the offline log only once, even across
+ * warm resets. Kept in noinit RAM (component layer) so the fault_dump_service
+ * submodule stays untouched.
+ */
+#define OL_FATAL_REPORT_MAGIC 0x4f4c4642U /* OLFB */
+
+struct ol_fatal_report_state {
+	uint32_t magic;
+	uint32_t last_reported_boot;
+};
+
+static struct ol_fatal_report_state fatal_report_state __noinit;
+
+static bool fatal_report_needed(uint32_t fault_boot_count)
+{
+	if (fatal_report_state.magic != OL_FATAL_REPORT_MAGIC) {
+		fatal_report_state.magic = OL_FATAL_REPORT_MAGIC;
+		fatal_report_state.last_reported_boot = UINT32_MAX;
+	}
+
+	return fatal_report_state.last_reported_boot != fault_boot_count;
+}
+
+static void fatal_report_mark_done(uint32_t fault_boot_count)
+{
+	if (fatal_report_state.magic != OL_FATAL_REPORT_MAGIC) {
+		fatal_report_state.magic = OL_FATAL_REPORT_MAGIC;
+	}
+	fatal_report_state.last_reported_boot = fault_boot_count;
+}
+#endif
 
 static const char *const category_names[OFFLINE_LOG_CAT_COUNT] = {
 	[OFFLINE_LOG_CAT_SYSTEM]  = "system",
@@ -209,10 +246,12 @@ static void log_boot_events(void)
 
 		if (fault_dump_service_has_dump()) {
 			struct fault_dump_service_record record;
+			int fatal_rc;
 
 			if (fault_dump_service_get_record(&record) == 0 &&
-			    record.valid) {
-				(void)offline_log_event(
+			    record.valid &&
+			    fatal_report_needed(record.boot_count)) {
+				fatal_rc = offline_log_event(
 					OFFLINE_LOG_CAT_FAULT,
 					OFFLINE_LOG_LEVEL_ERR,
 					"previous fatal reason=%u msg=%s "
@@ -223,6 +262,10 @@ static void log_boot_events(void)
 						record.reason),
 					record.thread_name, record.uptime_ms,
 					record.pc, record.lr);
+				if (fatal_rc == 0) {
+					fatal_report_mark_done(
+						record.boot_count);
+				}
 			}
 		}
 	}

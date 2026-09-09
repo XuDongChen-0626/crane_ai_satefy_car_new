@@ -35,6 +35,11 @@ extern "C" {
 #define INPUT_REG_SYSTEM_COMPILE_TIME_H  4U  /* MMDD (decimal) */
 #define INPUT_REG_SYSTEM_COMPILE_TIME_L  5U  /* HHMM (decimal) */
 #define INPUT_REG_CRANE_TYPE             6U  /* 1 flat-top / 2 luffing */
+/* Current Beijing time display (input/read-only for the host):
+ * I7 = year, I8 = (month<<8)|day, I9 = (hour<<8)|minute. */
+#define INPUT_REG_RTC_YEAR               7U
+#define INPUT_REG_RTC_MONTH_DAY          8U
+#define INPUT_REG_RTC_TIME_HHMM          9U
 
 #define HARDWARE_VERSION_MAJOR  2
 #define HARDWARE_VERSION_MINOR  0
@@ -66,6 +71,12 @@ extern "C" {
 #define HOLDING_REG_POWER_ON_TIME   4U
 #define HOLDING_REG_POWER_OFF_TIME  5U
 #define HOLDING_REG_SYSTEM_STATUS   6U
+
+/* RTC date/time calibration (host writes in Beijing local time).
+ * H1 = year, H2 = (month << 8) | day, H3 = (hour << 8) | minute.
+ * H1..H3 can be written together with a single Modbus FC16 frame. */
+#define HOLDING_REG_RTC_YEAR        1U
+#define HOLDING_REG_RTC_MONTH_DAY   2U
 
 #define POWER_OFF_DEFAULT ((19U << 8) | 0U)  /* 19:00 */
 #define POWER_ON_DEFAULT  ((7U << 8) | 0U)   /* 07:00 */
@@ -125,9 +136,8 @@ extern "C" {
 #define BMS_SAMPLE_VALID_COUNT   20U
 
 /* ------------------------------------------------------------------ */
-/* GPS / RTC / standby                                                 */
+/* RTC / standby                                                       */
 /* ------------------------------------------------------------------ */
-#define RTC_BKP_MAGIC_NUMBER 0x5AA5U
 #define TIMEZONE_OFFSET_BEIJING 8
 
 /* ------------------------------------------------------------------ */
