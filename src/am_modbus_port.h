@@ -32,7 +32,12 @@
 #define T35             5   /* T3.5 end-of-frame detection window (ms) */
 #define MAX_BUFFER  256     /* Maximum size for the communication buffer in bytes. */
 #define TIMEOUT_MODBUS 1000 /* Timeout for master query (ms) */
-#define MAX_M_HANDLERS 4    /* Maximum number of modbus handlers that can work concurrently */
+/*
+ * Only the BMS/MPPT RTU master is instantiated in this product
+ * (one 4 KB task stack each). Keep one spare handler for future use;
+ * 4 reserved stacks wasted ~8 KB of RAM.
+ */
+#define MAX_M_HANDLERS 2
 #define MAX_TELEGRAMS 6     /* Max number of Telegrams in master queue */
 
 #if ENABLE_TCP == 1
@@ -55,4 +60,3 @@ typedef struct
 } modbus_uart_t;
 
 #endif /* THIRD_PARTY_MODBUS_LIB_CONFIG_MODBUSCONFIG_H_ */
-

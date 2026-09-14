@@ -25,7 +25,7 @@ volatile uint8_t is_ota_updating = 0;
 uint16_t car_main_status = 1;
 
 /* ---------------- heartbeat LED thread ---------------- */
-K_THREAD_STACK_DEFINE(heart_led_stack, 2048);
+K_THREAD_STACK_DEFINE(heart_led_stack, 1024);
 static struct k_thread heart_led_thread_obj;
 
 static void heart_led_thread(void *a, void *b, void *c)
@@ -43,7 +43,7 @@ static void heart_led_start(void)
 	k_thread_create(&heart_led_thread_obj, heart_led_stack,
 			K_THREAD_STACK_SIZEOF(heart_led_stack),
 			heart_led_thread, NULL, NULL, NULL,
-			OSAL_PRIO_BELOW_NORMAL, 0, K_NO_WAIT);
+			OSAL_PRIO_LOW, 0, K_NO_WAIT);
 	k_thread_name_set(&heart_led_thread_obj, "HeartLedTask");
 }
 

@@ -52,11 +52,11 @@ config CAR_ENABLE_RTC_SCHEDULE
 
 config CAR_NETDEV_BOOT_GRACE_MS
 	int "CCTV/bridge power-on boot grace in milliseconds"
-	default 60000
+	default 90000
 	range 1000 300000
 	help
 	  Time to wait after the shared CCTV/bridge supply is powered on
 	  before probing and before counting unreachable failures. CCTV
-	  typically needs about 60 s to boot.
+	  typically needs about 50 s to boot; 90 s leaves enough margin.
 
 endmenu

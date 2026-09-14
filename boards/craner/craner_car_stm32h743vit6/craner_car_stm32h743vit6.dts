@@ -137,7 +137,8 @@
 	w25q64: qspi-nor-flash@0 {
 		compatible = "st,stm32-qspi-nor";
 		reg = <0>;
-		size = <DT_SIZE_M(8)>;
+		/* st,stm32-qspi-nor size property is in BITS: 8 MiB = 64 Mbit. */
+		size = <DT_SIZE_M(64)>;
 		qspi-max-frequency = <40000000>;
 		spi-bus-width = <4>;
 		writeoc = "PP_1_1_4";

@@ -17,6 +17,10 @@
 
 #include <string.h>
 
+#if defined(CONFIG_OTA_MANAGER_SERVICE)
+#include "ota_manager_service.h"
+#endif
+
 #if defined(CONFIG_MCUMGR_GRP_FS)
 #include <zephyr/mgmt/mcumgr/grp/fs_mgmt/fs_mgmt_callbacks.h>
 #endif
@@ -221,6 +225,14 @@ static enum mgmt_cb_return img_dfu_cb(uint32_t event,
 		offline_log_event(OFFLINE_LOG_CAT_OTA,
 				  OFFLINE_LOG_LEVEL_INF,
 				  "OTA image confirmed via mcumgr");
+#if defined(CONFIG_OTA_MANAGER_SERVICE)
+		/* MCUmgr confirms the image through its own path, which does not
+		 * call the OTA manager API. Cancel its rollback timer here as
+		 * well, otherwise the "image not confirmed" warnings continue
+		 * (and would eventually reboot) even though the image is
+		 * confirmed. */
+		(void)ota_manager_confirm_current_image();
+#endif
 		break;
 	case MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED:
 		offline_log_event(OFFLINE_LOG_CAT_OTA,

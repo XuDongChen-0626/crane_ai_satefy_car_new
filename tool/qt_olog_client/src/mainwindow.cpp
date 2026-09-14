@@ -1,6 +1,8 @@
 #include "mainwindow.h"
 
+#include "log_browser.h"
 #include "mcumgr_downloader.h"
+#include "ota_dialog.h"
 #include "telnet_client.h"
 
 #include <QAction>
@@ -21,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -240,6 +243,10 @@ void MainWindow::buildUi()
 
     setCentralWidget(central);
 
+    QMenu *toolsMenu = menuBar()->addMenu("工具(&T)");
+    QAction *browserAction = toolsMenu->addAction("离线日志解析浏览器...");
+    QAction *otaAction = toolsMenu->addAction("OTA 固件管理...");
+
     connect(statusBtn, &QPushButton::clicked,
             this, &MainWindow::onStatusCommand);
     connect(listBtn, &QPushButton::clicked,
@@ -273,6 +280,16 @@ void MainWindow::buildUi()
             this, &MainWindow::onStopDownload);
     connect(clearConsoleBtn, &QPushButton::clicked,
             this, &MainWindow::onClearConsole);
+    connect(browserAction, &QAction::triggered, this, [this]() {
+        LogBrowserDialog *dlg = new LogBrowserDialog(this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->show();
+    });
+    connect(otaAction, &QAction::triggered, this, [this]() {
+        OtaDialog *dlg = new OtaDialog(this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->show();
+    });
     connect(tree_, &QTreeWidget::itemDoubleClicked,
             this, &MainWindow::onDownloadItem);
 
@@ -685,12 +702,6 @@ void MainWindow::onDownloadFinished(int exitCode, const QString &stdoutText,
         }
         if (maxBytes > 0) {
             addOpLog(QString("  mcumgr 合计: %1 字节").arg(maxBytes));
-        }
-        for (const QString &line : lines) {
-            const QString t = line.trimmed();
-            if (!t.isEmpty() && !allDigits(t)) {
-                addOpLog("  mcumgr: " + t);
-            }
         }
     } else {
         addOpLog(QString("%1 (exit=%2): %3")

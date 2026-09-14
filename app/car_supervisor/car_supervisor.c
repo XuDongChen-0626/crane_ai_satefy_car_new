@@ -9,6 +9,7 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
+#include <zephyr/sys/util.h>
 
 #include <zephyr/posix/netinet/in.h>
 #include <zephyr/posix/sys/socket.h>
@@ -28,6 +29,7 @@
 LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
 
 static uint16_t last_reported_status = 1U;
+static uint16_t last_error_mask;
 
 
 /* ------------------------------------------------------------------ */
@@ -80,13 +82,32 @@ static void process_sys_monitor_logic(void)
 	}
 #endif
 
-	if (car_main_status != last_reported_status) {
-		last_reported_status = car_main_status;
-		if (car_main_status == 2U) {
-			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-						OFFLINE_LOG_LEVEL_INF,
-						"system entered sleep state");
-		} else if (car_main_status == 3U) {
+	uint16_t err_mask = 0U;
+
+	if (err_bms) {
+		err_mask |= BIT(0);
+	}
+	if (err_mppt) {
+		err_mask |= BIT(1);
+	}
+	if (err_laser1) {
+		err_mask |= BIT(2);
+	}
+	if (err_laser2) {
+		err_mask |= BIT(3);
+	}
+	if (err_cctv) {
+		err_mask |= BIT(4);
+	}
+	if (err_bridge) {
+		err_mask |= BIT(5);
+	}
+
+	if (car_main_status == 3U) {
+		/* Log both the first error and later changes of the error set
+		 * (e.g. CCTV first, bridge a second later). */
+		if (err_mask != last_error_mask) {
+			last_error_mask = err_mask;
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_SYSTEM,
 				OFFLINE_LOG_LEVEL_WRN,
@@ -95,7 +116,18 @@ static void process_sys_monitor_logic(void)
 				(int)err_bms, (int)err_mppt,
 				(int)err_laser1, (int)err_laser2,
 				(int)err_cctv, (int)err_bridge);
-		} else {
+		}
+	} else if (car_main_status == 1U) {
+		last_error_mask = 0U;
+	}
+
+	if (car_main_status != last_reported_status) {
+		last_reported_status = car_main_status;
+		if (car_main_status == 2U) {
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"system entered sleep state");
+		} else if (car_main_status == 1U) {
 			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
 						OFFLINE_LOG_LEVEL_INF,
 						"system status normal");
@@ -141,7 +173,7 @@ static void set_bridge_power(bool on)
 /*                                                                     */
 /* CCTV and bridge share the same supply rail (bridge_en, PB3). A      */
 /* power cycle therefore restarts both devices, and both get the same  */
-/* power-on boot grace (default 60 s; CCTV boots slowly).              */
+/* power-on boot grace (default 90 s; CCTV typically needs ~50 s).      */
 /* ------------------------------------------------------------------ */
 
 #define NETDEV_FAIL_BEFORE_CYCLE 10U    /* ~10 s of failed probes */
@@ -167,6 +199,8 @@ static struct netdev_guard bridge_guard = {
 
 static int64_t netdev_shared_grace_until_ms;
 static bool netdev_grace_started;
+static bool netdev_local_ready;
+static bool netdev_health_suspended;
 
 static void netdev_reset_shared_grace(void)
 {
@@ -203,12 +237,27 @@ static void netdev_probe_result(struct netdev_guard *g, bool online)
 		return;
 	}
 
-	if (k_uptime_get() < netdev_shared_grace_until_ms) {
+	if (online) {
+		g->fail_count = 0U;
+		if (g->restart_count != 0U || g->abnormal) {
+			LOG_INF("%s reachable again, auto-recovery counters reset "
+				"(previous restarts=%u)",
+				g->name, (unsigned int)g->restart_count);
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_NETWORK,
+				OFFLINE_LOG_LEVEL_INF,
+				"%s reachable again, auto power-cycle retry "
+				"counter reset", g->name);
+			g->restart_count = 0U;
+			g->abnormal = false;
+		}
 		return;
 	}
 
-	if (online) {
-		g->fail_count = 0U;
+	/* Failures inside the boot grace window are not counted and must not
+	 * trigger a power cycle; only the real online state is propagated (the
+	 * health reporting path handles that separately). */
+	if (k_uptime_get() < netdev_shared_grace_until_ms) {
 		return;
 	}
 
@@ -449,57 +498,74 @@ static void net_probe_logic(void)
 		return;
 	}
 
-	if (!netdev_grace_started) {
+	network_manager_service_get_status(&net_st);
+
+	/* Never judge the remote devices before the local IPv4 stack is
+	 * usable (carrier + preferred address); while it is not ready, both
+	 * health events stay disabled so no fake online/offline is recorded. */
+	if (!net_st.carrier_up || !net_st.ipv4_ready) {
+		netdev_local_ready = false;
+		if (!netdev_health_suspended) {
+			netdev_health_suspended = true;
+			sys_health_event_disable(CAR_HEALTH_EVENT_CCTV);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+			sys_health_event_disable(CAR_HEALTH_EVENT_BRIDGE);
+#endif
+			LOG_INF("Local network not ready (carrier=%d ipv4=%d), "
+				"CCTV/bridge health suspended",
+				(int)net_st.carrier_up, (int)net_st.ipv4_ready);
+		}
+		LOG_INF_RATELIMIT("Waiting for local IPv4 before "
+				  "CCTV/bridge probes");
+		return;
+	}
+
+	if (!netdev_local_ready) {
+		netdev_local_ready = true;
+		/* Grace is measured from the moment the local network is ready. */
+		netdev_reset_shared_grace();
 		netdev_grace_started = true;
-		netdev_shared_grace_until_ms =
-			k_uptime_get() + CONFIG_CAR_NETDEV_BOOT_GRACE_MS;
-		LOG_INF("CCTV/bridge power-on grace: %u ms",
+		if (netdev_health_suspended) {
+			netdev_health_suspended = false;
+			sys_health_event_enable(CAR_HEALTH_EVENT_CCTV);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+			sys_health_event_enable(CAR_HEALTH_EVENT_BRIDGE);
+#endif
+		}
+		LOG_INF("Local network ready, CCTV/bridge power-on grace: %u ms",
 			(unsigned int)CONFIG_CAR_NETDEV_BOOT_GRACE_MS);
 	}
 
 	if (k_uptime_get() < netdev_shared_grace_until_ms) {
-		/* Power-on grace: probe normally, but never power-cycle or mark
-		 * abnormal while the remote device may still be booting. Health
-		 * events are kept alive so no false offline is recorded.
+		/* Power-on grace: probe normally and report the REAL state.
+		 * Failures are not counted and never power-cycle during this
+		 * window, but a device that is actually offline is reported as
+		 * offline (no fake "online"/"system normal" entries).
 		 */
-		network_manager_service_get_status(&net_st);
-		if (net_st.carrier_up) {
-			if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
-				sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
-			} else {
-				sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
-				LOG_INF_RATELIMIT("CCTV still booting "
-						  "(power-on grace)");
-			}
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-			if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
-				sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
-			} else {
-				sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
-				LOG_INF_RATELIMIT("bridge still booting "
-						  "(power-on grace)");
-			}
-#endif
-		} else {
-			/* Local link down: cannot judge the remote devices;
-			 * keep their health events alive instead. */
-			sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-			sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
-#endif
-			LOG_ERR_RATELIMIT("Ethernet carrier down during grace, "
-					  "skip CCTV/bridge probes");
-		}
-		return;
-	}
+		bool cctv_ok =
+			tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1;
 
-	/* Local Ethernet must be healthy before we judge CCTV/bridge. If the
-	 * external PHY/link is down, do not power-cycle remote devices.
-	 */
-	network_manager_service_get_status(&net_st);
-	if (!net_st.carrier_up) {
-		LOG_ERR_RATELIMIT("Ethernet carrier down, skip CCTV/bridge "
-				  "probes");
+		netdev_probe_result(&cctv_guard, cctv_ok);
+		if (cctv_ok) {
+			sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+			LOG_INF_RATELIMIT("CCTV service is ONLINE!");
+		} else {
+			LOG_WRN_RATELIMIT("CCTV service is OFFLINE "
+					  "(boot grace, power-cycle disabled)");
+		}
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+		bool bridge_ok =
+			tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1;
+
+		netdev_probe_result(&bridge_guard, bridge_ok);
+		if (bridge_ok) {
+			sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+			LOG_INF_RATELIMIT("BRIDGE service is ONLINE!");
+		} else {
+			LOG_WRN_RATELIMIT("BRIDGE service is OFFLINE "
+					  "(boot grace, power-cycle disabled)");
+		}
+#endif
 		return;
 	}
 
@@ -552,7 +618,7 @@ static void power_control_thread(void *a, void *b, void *c)
 K_THREAD_STACK_DEFINE(sys_monitor_stack, 4096);
 static struct k_thread sys_monitor_thread_obj;
 
-K_THREAD_STACK_DEFINE(power_control_stack, 4096);
+K_THREAD_STACK_DEFINE(power_control_stack, 1024);
 static struct k_thread power_control_thread_obj;
 
 void car_supervisor_start(void)

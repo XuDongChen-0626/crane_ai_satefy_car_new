@@ -22,6 +22,7 @@ void McumgrDownloader::run(const QString &executable,
 {
     stdout_.clear();
     stderr_.clear();
+    pendingLine_.clear();
     done_ = false;
     process_->start(executable, arguments);
 }
@@ -46,6 +47,13 @@ void McumgrDownloader::onProcessFinished(int exitCode,
         return;
     }
     done_ = true;
+    if (!pendingLine_.isEmpty()) {
+        const QString rest = QString::fromLocal8Bit(pendingLine_).trimmed();
+        pendingLine_.clear();
+        if (!rest.isEmpty()) {
+            emit progressLine(rest);
+        }
+    }
     QString out = QString::fromLocal8Bit(stdout_);
     QString err = QString::fromLocal8Bit(stderr_);
     emit finished(exitCode, out, err);
@@ -65,13 +73,15 @@ void McumgrDownloader::onStdout()
 {
     QByteArray chunk = process_->readAllStandardOutput();
     stdout_.append(chunk);
+    pendingLine_.append(chunk);
 
-    const QString text = QString::fromLocal8Bit(chunk);
-    const QStringList lines = text.split('\n');
-    for (const QString &line : lines) {
-        const QString t = line.trimmed();
-        if (!t.isEmpty()) {
-            emit progressLine(t);
+    int idx;
+    while ((idx = pendingLine_.indexOf('\n')) >= 0) {
+        const QByteArray raw = pendingLine_.left(idx);
+        pendingLine_.remove(0, idx + 1);
+        const QString line = QString::fromLocal8Bit(raw).trimmed();
+        if (!line.isEmpty()) {
+            emit progressLine(line);
         }
     }
 }

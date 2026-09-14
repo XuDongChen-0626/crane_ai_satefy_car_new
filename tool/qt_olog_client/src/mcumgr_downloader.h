@@ -36,6 +36,7 @@ private:
     QProcess *process_;
     QByteArray stdout_;
     QByteArray stderr_;
+    QByteArray pendingLine_;
     bool done_ = false;
 };
 

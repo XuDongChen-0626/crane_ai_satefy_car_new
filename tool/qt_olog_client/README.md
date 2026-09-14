@@ -19,6 +19,10 @@
 - 下载使用外部 `mcumgr` 命令行工具（与手敲 `mcumgr fs download` 等价），
   不重复实现 SMP/CBOR 协议。
 - 自动记住设备 IP、端口、mcumgr 路径、保存目录与窗口位置（QSettings）。
+- 菜单栏“工具 → 离线日志解析浏览器...”：把本地下载目录里所有离线日志解析为
+  有信任时间 / pending → 日期 → 内容类型 → 按时间排列的记录浏览。
+- 菜单栏“工具 → OTA 固件管理...”：上传固件并自动 image list/test/reset，以及固件列表、
+  image confirm、设备复位（基于 mcumgr UDP，流程对齐 zephyr-dev-workflow）。
 
 ## 依赖
 
