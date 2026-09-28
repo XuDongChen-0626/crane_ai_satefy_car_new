@@ -7,7 +7,10 @@
  *   input[PITCH_HIGH] = int32 pitch high 16 bits
  *   input[PITCH_LOW]  = int32 pitch low  16 bits
  *
- * Offline log records only online/offline transitions, not every sample.
+ * The IMU is a monitored module of the luffing-jib trolley: every successful
+ * Modbus read is reported to the system health service, which owns the
+ * online/offline state, the COIL_REG_IMU_IS_READABLE flag and the offline log
+ * entries ("imu" category, no line per sample).
  */
 
 #include <stdint.h>
@@ -17,16 +20,11 @@
 #include <zephyr/logging/log.h>
 
 #include "imu_sample_service.h"
+#include "car_health.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
 
-#if defined(CONFIG_OFFLINE_LOG_SERVICE)
-#include "offline_log_service.h"
-#endif
-
 LOG_MODULE_REGISTER(car_imu, CONFIG_LOG_DEFAULT_LEVEL);
-
-static bool imu_was_online;
 
 static uint16_t high16(uint32_t value)
 {
@@ -66,37 +64,20 @@ static void imu_sample_handler(const struct imu_sample *sample,
 		return;
 	}
 
-	if (sample->online) {
-#if defined(CONFIG_OFFLINE_LOG_SERVICE)
-		if (!imu_was_online) {
-			imu_was_online = true;
-			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
-						OFFLINE_LOG_LEVEL_INF,
-						"IMU online");
-		}
-#else
-		imu_was_online = true;
-#endif
-		write_i32_input(INPUT_REG_IMU_ROLL_HIGH,
-				INPUT_REG_IMU_ROLL_LOW,
-				sample->roll_mdeg);
-		write_i32_input(INPUT_REG_IMU_PITCH_HIGH,
-				INPUT_REG_IMU_PITCH_LOW,
-				sample->pitch_mdeg);
-	} else {
-#if defined(CONFIG_OFFLINE_LOG_SERVICE)
-		if (imu_was_online) {
-			imu_was_online = false;
-			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
-						OFFLINE_LOG_LEVEL_WRN,
-						"IMU offline reason=modbus "
-						"read failed err=%d",
-						sample->last_error);
-		}
-#else
-		imu_was_online = false;
-#endif
+	if (!sample->online) {
+		/* Nothing to publish: the health service times the IMU out
+		 * (COIL_REG_IMU_IS_READABLE = 1 in the "imu" offline log
+		 * category) once no successful sample arrives in time. */
+		return;
 	}
+
+	/* Alive report: restarts the IMU offline timer of the health service. */
+	sys_health_event_report(CAR_HEALTH_EVENT_IMU);
+
+	write_i32_input(INPUT_REG_IMU_ROLL_HIGH, INPUT_REG_IMU_ROLL_LOW,
+			sample->roll_mdeg);
+	write_i32_input(INPUT_REG_IMU_PITCH_HIGH, INPUT_REG_IMU_PITCH_LOW,
+			sample->pitch_mdeg);
 }
 
 static int car_imu_init(void)

@@ -38,12 +38,16 @@ static uint16_t last_error_mask;
 static void process_sys_monitor_logic(void)
 {
 	bool temp_sleep_flag = false;
-	bool err_bms = false;
-	bool err_mppt = false;
 	bool err_laser1 = false;
 	bool err_laser2 = false;
 	bool err_cctv = false;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	bool err_bms = false;
+	bool err_mppt = false;
 	bool err_bridge = false;
+#else
+	bool err_imu = false;
+#endif
 
 	(void)modbus_data_model_read_coil(COIL_REG_IS_IN_SLEEP_STATUS,
 					 &temp_sleep_flag);
@@ -75,7 +79,11 @@ static void process_sys_monitor_logic(void)
 		car_main_status = 1U; /* normal */
 	}
 #else
-	if (err_laser1 == 1U || err_laser2 == 1U || err_cctv == 1U) {
+	/* Luffing-jib trolley: the IMU replaces BMS/MPPT/bridge. */
+	(void)modbus_data_model_read_coil(COIL_REG_IMU_IS_READABLE, &err_imu);
+
+	if (err_laser1 == 1U || err_laser2 == 1U || err_cctv == 1U ||
+	    err_imu == 1U) {
 		car_main_status = 3U;
 	} else {
 		car_main_status = 1U;
@@ -84,12 +92,14 @@ static void process_sys_monitor_logic(void)
 
 	uint16_t err_mask = 0U;
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (err_bms) {
 		err_mask |= BIT(0);
 	}
 	if (err_mppt) {
 		err_mask |= BIT(1);
 	}
+#endif
 	if (err_laser1) {
 		err_mask |= BIT(2);
 	}
@@ -99,23 +109,40 @@ static void process_sys_monitor_logic(void)
 	if (err_cctv) {
 		err_mask |= BIT(4);
 	}
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (err_bridge) {
 		err_mask |= BIT(5);
 	}
+#else
+	if (err_imu) {
+		err_mask |= BIT(6);
+	}
+#endif
 
 	if (car_main_status == 3U) {
 		/* Log both the first error and later changes of the error set
 		 * (e.g. CCTV first, bridge a second later). */
 		if (err_mask != last_error_mask) {
 			last_error_mask = err_mask;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_SYSTEM,
 				OFFLINE_LOG_LEVEL_WRN,
-				"system status error bms=%d mppt=%d "
-				"laser1=%d laser2=%d cctv=%d bridge=%d",
+				"system status error crane=flat-top "
+				"bms=%d mppt=%d laser1=%d laser2=%d "
+				"cctv=%d bridge=%d",
 				(int)err_bms, (int)err_mppt,
 				(int)err_laser1, (int)err_laser2,
 				(int)err_cctv, (int)err_bridge);
+#else
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_SYSTEM,
+				OFFLINE_LOG_LEVEL_WRN,
+				"system status error crane=luffing-jib "
+				"laser1=%d laser2=%d cctv=%d imu=%d",
+				(int)err_laser1, (int)err_laser2,
+				(int)err_cctv, (int)err_imu);
+#endif
 		}
 	} else if (car_main_status == 1U) {
 		last_error_mask = 0U;
@@ -130,7 +157,8 @@ static void process_sys_monitor_logic(void)
 		} else if (car_main_status == 1U) {
 			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
 						OFFLINE_LOG_LEVEL_INF,
-						"system status normal");
+						"system status normal crane=%s",
+						CAR_CRANE_TYPE_NAME);
 		}
 	}
 
@@ -621,8 +649,37 @@ static struct k_thread sys_monitor_thread_obj;
 K_THREAD_STACK_DEFINE(power_control_stack, 1024);
 static struct k_thread power_control_thread_obj;
 
+/*
+ * Record which trolley variant this build belongs to and which external
+ * modules it monitors. The offline log file name carries the same variant tag
+ * (CONFIG_OFFLINE_LOG_FILE_PREFIX) so a log pulled from the field identifies
+ * the product by itself.
+ */
+static void log_variant_banner(void)
+{
+#if defined(CONFIG_OFFLINE_LOG_SERVICE)
+	const char *variant = CONFIG_OFFLINE_LOG_FILE_PREFIX;
+#else
+	const char *variant = "unknown";
+#endif
+
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM, OFFLINE_LOG_LEVEL_INF,
+				"system variant=%s crane=flat-top "
+				"monitored=bms,mppt,laser1,laser2,cctv,bridge",
+				variant);
+#else
+	(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM, OFFLINE_LOG_LEVEL_INF,
+				"system variant=%s crane=luffing-jib "
+				"monitored=laser1,laser2,cctv,imu",
+				variant);
+#endif
+}
+
 void car_supervisor_start(void)
 {
+	log_variant_banner();
+
 	k_thread_create(&sys_monitor_thread_obj, sys_monitor_stack,
 			K_THREAD_STACK_SIZEOF(sys_monitor_stack),
 			sys_monitor_thread, NULL, NULL, NULL,

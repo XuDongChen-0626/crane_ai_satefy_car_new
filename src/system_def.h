@@ -66,6 +66,29 @@ extern "C" {
 #define INPUT_REG_IMU_PITCH_HIGH       36U
 #define INPUT_REG_IMU_PITCH_LOW        37U
 
+/* --------------------------------------------------------------- */
+/* Offline sentinels                                              */
+/*                                                                */
+/* Every monitored module has its own sentinel macro: the value    */
+/* ranges differ (percent / status word / int32 angle), so sharing */
+/* one macro would make it easy to write an in-range value that    */
+/* the host cannot tell apart from a real measurement.             */
+/* --------------------------------------------------------------- */
+
+/* BMS battery level (0..100): 0xFFFF is far outside the range. */
+#define BMS_INPUT_OFFLINE_SENTINEL      0xFFFFU
+
+/* MPPT charge status word: no documented status maps to 0xFFFF. */
+#define MPPT_INPUT_OFFLINE_SENTINEL     0xFFFFU
+
+/* IMU roll/pitch are int32 millidegree split into two words. The sentinel is
+ * INT32_MIN (0x8000_0000 = -2147483.648 deg), which is way outside the
+ * +/-180 deg measurement range, so even a host that only range-checks the
+ * int32 value sees an invalid angle (and the raw words 0x8000/0x0000 are
+ * equally recognisable). */
+#define IMU_OFFLINE_SENTINEL_HIGH       0x8000U
+#define IMU_OFFLINE_SENTINEL_LOW        0x0000U
+
 /* ------------------ Holding registers (FC03/06/16) ------------------ */
 #define HOLDING_REG_RTC_TIME        3U
 #define HOLDING_REG_POWER_ON_TIME   4U
@@ -106,12 +129,23 @@ extern "C" {
 #define COIL_REG_ERR_STATUS_CCTV      27U
 #define COIL_REG_IS_IN_SLEEP_STATUS   28U
 #define COIL_REG_STATUS_BRIDGE        29U
+/* IMU (luffing-jib trolley only). Same convention as the other readable
+ * flags: 1 = the module did not answer in time (not readable / error). */
+#define COIL_REG_IMU_IS_READABLE      30U
 
 /* ------------------------------------------------------------------ */
 /* Crane type                                                          */
 /* ------------------------------------------------------------------ */
 #define CRANE_TYPE_FLAT_TOP  1
 #define CRANE_TYPE_LUFFING   2
+
+/* Variant tag used in log lines and banners (matches the offline log file
+ * name prefix, CONFIG_OFFLINE_LOG_FILE_PREFIX). */
+#if defined(CONFIG_CAR_CRANE_TYPE_LUFFING_JIB)
+#define CAR_CRANE_TYPE_NAME "luffing-jib"
+#else
+#define CAR_CRANE_TYPE_NAME "flat-top"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* BMS / MPPT Modbus RTU master                                        */

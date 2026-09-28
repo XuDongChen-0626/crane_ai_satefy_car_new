@@ -156,6 +156,8 @@ static int cmd_demo(const struct shell *shell, size_t argc, char **argv)
 			  "demo: mppt online (test)");
 	offline_log_event(OFFLINE_LOG_CAT_LASER, OFFLINE_LOG_LEVEL_WRN,
 			  "demo: laser_01 offline (test)");
+	offline_log_event(OFFLINE_LOG_CAT_IMU, OFFLINE_LOG_LEVEL_WRN,
+			  "demo: imu offline (test)");
 	offline_log_event(OFFLINE_LOG_CAT_OTA, OFFLINE_LOG_LEVEL_INF,
 			  "demo: ota event (test)");
 	offline_log_event(OFFLINE_LOG_CAT_FAULT, OFFLINE_LOG_LEVEL_ERR,

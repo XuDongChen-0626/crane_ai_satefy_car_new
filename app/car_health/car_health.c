@@ -65,6 +65,7 @@ static const struct health_log_map log_map[] = {
 	{ CAR_HEALTH_EVENT_LASER2, OFFLINE_LOG_CAT_LASER,  "laser_02" },
 	{ CAR_HEALTH_EVENT_CCTV,   OFFLINE_LOG_CAT_NETWORK, "CCTV" },
 	{ CAR_HEALTH_EVENT_BRIDGE, OFFLINE_LOG_CAT_NETWORK, "bridge" },
+	{ CAR_HEALTH_EVENT_IMU,    OFFLINE_LOG_CAT_IMU,    "IMU" },
 #endif
 };
 
@@ -81,7 +82,8 @@ static void health_apply_module_state(uint16_t event, bool offline)
 						  offline ? 1U : 0U);
 		if (offline) {
 			(void)modbus_data_model_write_input(
-				INPUT_REG_BMS_BATTERY, 0xFFFFU);
+				INPUT_REG_BMS_BATTERY,
+				BMS_INPUT_OFFLINE_SENTINEL);
 		}
 		break;
 	case CAR_HEALTH_EVENT_MPPT:
@@ -89,7 +91,8 @@ static void health_apply_module_state(uint16_t event, bool offline)
 						  offline ? 1U : 0U);
 		if (offline) {
 			(void)modbus_data_model_write_input(
-				INPUT_REG_MPPT_CHARGE_STATUS, 0xFFFFU);
+				INPUT_REG_MPPT_CHARGE_STATUS,
+				MPPT_INPUT_OFFLINE_SENTINEL);
 		}
 		break;
 	case CAR_HEALTH_EVENT_LASER1:
@@ -115,6 +118,28 @@ static void health_apply_module_state(uint16_t event, bool offline)
 	case CAR_HEALTH_EVENT_BRIDGE:
 		(void)modbus_data_model_write_coil(COIL_REG_ERR_STATUS_BRIDGE,
 						  offline ? 1U : 0U);
+		break;
+	case CAR_HEALTH_EVENT_IMU:
+		(void)modbus_data_model_write_coil(COIL_REG_IMU_IS_READABLE,
+						  offline ? 1U : 0U);
+		if (offline) {
+			/* Overwrite roll/pitch with INT32_MIN so the host
+			 * cannot mistake the last attitude for a live
+			 * measurement. The next successful sample
+			 * (car_imu_bridge) writes the real values back. */
+			(void)modbus_data_model_write_input(
+				INPUT_REG_IMU_ROLL_HIGH,
+				IMU_OFFLINE_SENTINEL_HIGH);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_IMU_ROLL_LOW,
+				IMU_OFFLINE_SENTINEL_LOW);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_IMU_PITCH_HIGH,
+				IMU_OFFLINE_SENTINEL_HIGH);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_IMU_PITCH_LOW,
+				IMU_OFFLINE_SENTINEL_LOW);
+		}
 		break;
 	default:
 		break;
@@ -245,6 +270,21 @@ static const struct sys_health_event health_events[] = {
 		.offline_first_func = health_offline_first,
 		.online_first_func = health_online_first,
 	},
+	{
+		/* Luffing-jib trolley only: the IMU is polled over Modbus RTU
+		 * every CONFIG_IMU_SAMPLE_PERIOD_MS and reports right after
+		 * every successful read. 5 s matches the laser modules: it
+		 * covers the sampler's failure backoff (<= 1 s) and the IMU
+		 * power-on time without delaying the recovery report. */
+		.event = CAR_HEALTH_EVENT_IMU,
+		.name = "imu",
+		.enable = IS_ENABLED(CONFIG_CAR_CRANE_TYPE_LUFFING_JIB),
+		.priority = 4U,
+		.offline_timeout_ms = 5000U,
+		.action_mask = SYS_HEALTH_ACTION_LOG,
+		.offline_first_func = health_offline_first,
+		.online_first_func = health_online_first,
+	},
 };
 
 static const uint16_t field_events[] = {
@@ -257,6 +297,7 @@ static const uint16_t field_events[] = {
 	CAR_HEALTH_EVENT_LASER2,
 	CAR_HEALTH_EVENT_CCTV,
 	CAR_HEALTH_EVENT_BRIDGE,
+	CAR_HEALTH_EVENT_IMU,
 };
 
 static bool sleep_state;
@@ -269,6 +310,8 @@ static bool car_health_event_enabled_by_product(uint16_t event)
 		return IS_ENABLED(CONFIG_CAR_ENABLE_BMS_MPPT);
 	case CAR_HEALTH_EVENT_BRIDGE:
 		return IS_ENABLED(CONFIG_CAR_CRANE_TYPE_FLAT_TOP);
+	case CAR_HEALTH_EVENT_IMU:
+		return IS_ENABLED(CONFIG_CAR_CRANE_TYPE_LUFFING_JIB);
 	default:
 		return true;
 	}

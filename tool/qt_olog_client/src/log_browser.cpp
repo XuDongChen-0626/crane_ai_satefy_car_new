@@ -119,7 +119,10 @@ void LogBrowserDialog::scanFiles(const QString &root)
         entry.name = info.fileName();
         entry.date = classifyDate(root, path);
         const bool inPendingDir = path.contains("/pending/");
-        const bool pendingName = entry.name.startsWith("pending_boot");
+        /* Pending files are named <variant>_pending_boot_<seq>.log, and a
+         * file migrated out of the pending directory keeps that name, so
+         * match the marker anywhere in the name. */
+        const bool pendingName = entry.name.contains("pending_boot");
         entry.kind = (inPendingDir || pendingName) ? "pending" : "trusted";
 
         QString error;

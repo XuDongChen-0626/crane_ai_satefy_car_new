@@ -20,6 +20,7 @@ enum car_health_event {
 	CAR_HEALTH_EVENT_LASER2 = 6U,
 	CAR_HEALTH_EVENT_CCTV = 7U,
 	CAR_HEALTH_EVENT_BRIDGE = 8U,
+	CAR_HEALTH_EVENT_IMU = 9U,       /* luffing-jib trolley only */
 };
 
 /** Disable/enable field events while the device is in sleep mode. */

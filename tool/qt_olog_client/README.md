@@ -67,8 +67,9 @@ cmake --build build --config Release
    - 选择本地保存目录；
    - 勾选文件后点“下载选中文件”，或直接“下载全部文件”；
    - 本地目录按远端结构保存，例如
-     `/SD:/olog/2026-09-09/events_2026-09-09_...log`
-     保存为 `<保存目录>/olog/2026-09-09/events_...log`。
+     `/SD:/olog/2026-09-09/car_luffing_2026-09-09_...log`
+     保存为 `<保存目录>/olog/2026-09-09/car_luffing_...log`。
+     （平头车型为 `car_flat_...`；pending 文件为 `<车型>_pending_boot_*.log`）
 
 ## 说明与限制
 

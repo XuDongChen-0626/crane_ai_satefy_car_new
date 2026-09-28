@@ -84,6 +84,7 @@ static const char *const category_names[OFFLINE_LOG_CAT_COUNT] = {
 	[OFFLINE_LOG_CAT_BMS]     = "bms",
 	[OFFLINE_LOG_CAT_MPPT]    = "mppt",
 	[OFFLINE_LOG_CAT_LASER]   = "laser",
+	[OFFLINE_LOG_CAT_IMU]     = "imu",
 	[OFFLINE_LOG_CAT_OTA]     = "ota",
 	[OFFLINE_LOG_CAT_FAULT]   = "fault",
 };

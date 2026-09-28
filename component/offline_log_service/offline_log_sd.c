@@ -3,8 +3,12 @@
  *
  * File layout on the FAT32 SD card:
  *
- *   /SD:/olog/pending/pending_boot_000001.log     (no trusted time yet)
- *   /SD:/olog/2026-09-05/events_2026-09-05_16-20-33_000001.log
+ *   /SD:/olog/pending/car_luffing_pending_boot_000001.log   (no trusted time)
+ *   /SD:/olog/2026-09-05/car_luffing_2026-09-05_16-20-33_000001.log
+ *
+ * The file name prefix identifies the trolley variant (car_flat /
+ * car_luffing, see CONFIG_OFFLINE_LOG_FILE_PREFIX) so logs pulled from
+ * different cranes stay distinguishable after they are copied to the PC.
  *
  * Design rules inherited from the craner_encoder_hub_ulog project:
  *  - All SD I/O happens in one low-priority writer thread; business threads
@@ -70,6 +74,10 @@ LOG_MODULE_REGISTER(offline_log_sd, CONFIG_LOG_DEFAULT_LEVEL);
 #define OL_CLEANUP_MAX_DIRS CONFIG_OFFLINE_LOG_CLEANUP_MAX_DIRS
 #define OL_CLEANUP_INTERVAL_S 3600U
 #define OL_SPACE_CHECK_INTERVAL_S 300U
+
+/* File name prefix, e.g. "car_flat" / "car_luffing". */
+#define OL_FILE_PREFIX CONFIG_OFFLINE_LOG_FILE_PREFIX
+#define OL_FILE_PREFIX_LEN (sizeof(OL_FILE_PREFIX) - 1U)
 
 #if defined(CONFIG_TIME_LOCAL_FORMAT)
 #define OL_TZ_OFFSET_MINUTES CONFIG_TIME_LOCAL_TIMEZONE_OFFSET_MINUTES
@@ -167,6 +175,38 @@ static int ensure_dirs(void)
 	return ensure_dir(path);
 }
 
+/*
+ * Sequence parsers for this build's file names:
+ *   <prefix>_pending_boot_<seq>.log
+ *   <prefix>_<date>_<time>_<seq>.log
+ * Requiring the prefix also keeps files of the other trolley variant out of
+ * the numbering (each variant numbers its own files independently).
+ */
+static bool ol_parse_pending_seq(const char *name, uint32_t *seq)
+{
+	if (strncmp(name, OL_FILE_PREFIX "_", OL_FILE_PREFIX_LEN + 1U) != 0) {
+		return false;
+	}
+
+	return sscanf(name + OL_FILE_PREFIX_LEN + 1U,
+		      "pending_boot_%u.log", seq) == 1;
+}
+
+static bool ol_parse_dated_seq(const char *name, uint32_t *seq)
+{
+	const char *p;
+	const char *us;
+
+	if (strncmp(name, OL_FILE_PREFIX "_", OL_FILE_PREFIX_LEN + 1U) != 0) {
+		return false;
+	}
+
+	p = name + OL_FILE_PREFIX_LEN + 1U;
+	us = strrchr(p, '_');
+
+	return us != NULL && sscanf(us + 1, "%u.log", seq) == 1;
+}
+
 static uint32_t find_next_pending_seq(void)
 {
 	char path[160];
@@ -192,8 +232,7 @@ static uint32_t find_next_pending_seq(void)
 		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
 			break;
 		}
-		if (sscanf(ent.name, "pending_boot_%u.log", &n) == 1 &&
-		    n >= seq) {
+		if (ol_parse_pending_seq(ent.name, &n) && n >= seq) {
 			seq = n + 1U;
 		}
 	}
@@ -214,17 +253,12 @@ static uint32_t find_next_day_seq(const char *day_dir)
 	for (;;) {
 		struct fs_dirent ent;
 		uint32_t n;
-		const char *us;
 
 		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
 			break;
 		}
-		if (strncmp(ent.name, "events_", 7) == 0) {
-			us = strrchr(ent.name, '_');
-			if (us != NULL &&
-			    sscanf(us + 1, "%u.log", &n) == 1 && n >= seq) {
-				seq = n + 1U;
-			}
+		if (ol_parse_dated_seq(ent.name, &n) && n >= seq) {
+			seq = n + 1U;
 		}
 	}
 	(void)fs_closedir(&dir);
@@ -382,7 +416,8 @@ static int open_pending_log(void)
 	 * power cycles (and pending file size rotation) must never overwrite
 	 * or append into an older boot's pending file. */
 	boot_seq = find_next_pending_seq();
-	rc = snprintf(path, sizeof(path), "%s/pending_boot_%06u.log",
+	rc = snprintf(path, sizeof(path),
+		      "%s/" OL_FILE_PREFIX "_pending_boot_%06u.log",
 		      dir, boot_seq);
 	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
 		return -ENAMETOOLONG;
@@ -464,7 +499,8 @@ static int open_dated_log(void)
 	}
 
 	seq = find_next_day_seq(day_dir);
-	rc = snprintf(path, sizeof(path), "%s/events_%s_%s_%06u.log",
+	rc = snprintf(path, sizeof(path),
+		      "%s/" OL_FILE_PREFIX "_%s_%s_%06u.log",
 		      day_dir, date_tag, time_tag, seq);
 	if (rc <= 0 || (size_t)rc >= sizeof(path)) {
 		return -ENAMETOOLONG;
@@ -520,9 +556,9 @@ static int migrate_pending_to_dated(void)
 	(void)fs_close(&log_file);
 	file_open = false;
 
-	/* Keep the original pending_boot_*.log name so the file remains
-	 * identifiable as having been written before a trusted time source
-	 * was available. */
+	/* Keep the original <prefix>_pending_boot_*.log name so the file
+	 * remains identifiable as having been written before a trusted time
+	 * source was available. */
 	slash = strrchr(current_path, '/');
 	(void)snprintf(base_name, sizeof(base_name), "%s",
 		       slash != NULL ? slash + 1 : current_path);
@@ -563,8 +599,8 @@ static int migrate_pending_to_dated(void)
 }
 
 /*
- * A previous boot may have left pending_boot_*.log files when the device
- * rebooted before any trusted time source was available. Once we have
+ * A previous boot may have left <prefix>_pending_boot_*.log files when the
+ * device rebooted before any trusted time source was available. Once we have
  * trusted time, rename every remaining pending file into today's dated
  * directory so the early-boot events are not lost.
  */
@@ -616,12 +652,13 @@ static void migrate_orphan_pending_locked(void)
 		if (fs_readdir(&dir, &ent) != 0 || ent.name[0] == '\0') {
 			break;
 		}
-		if (sscanf(ent.name, "pending_boot_%u.log", &n) != 1) {
+		if (!ol_parse_pending_seq(ent.name, &n)) {
 			continue;
 		}
 		(void)snprintf(old_path, sizeof(old_path), "%s/%s",
 			       pending_dir, ent.name);
-		/* Keep the pending_boot_*.log filename during migration. */
+		/* Keep the <prefix>_pending_boot_*.log filename during
+		 * migration so the file stays identifiable. */
 		(void)snprintf(new_path, sizeof(new_path), "%s/%s",
 			       day_dir, ent.name);
 		if (fs_rename(old_path, new_path) == 0) {
@@ -981,8 +1018,8 @@ static int delete_one_date_dir_locked(const char *root,
 
 /*
  * Capacity guard for the pending directory while no trusted time exists.
- * Date retention does not cover pending_boot_*.log, so remove the oldest
- * files when the pending directory exceeds its own cap. The currently open
+ * Date retention does not cover <prefix>_pending_boot_*.log, so remove the
+ * oldest files when the pending directory exceeds its own cap. The open
  * file is skipped, and at most 32 files are removed per pass to keep the
  * writer thread stall short.
  */
@@ -1027,7 +1064,7 @@ static int pending_cap_cleanup_locked(void)
 			    ent.name[0] == '\0') {
 				break;
 			}
-			if (sscanf(ent.name, "pending_boot_%u.log", &seq) != 1) {
+			if (!ol_parse_pending_seq(ent.name, &seq)) {
 				continue;
 			}
 			(void)snprintf(full, sizeof(full), "%s/%s",

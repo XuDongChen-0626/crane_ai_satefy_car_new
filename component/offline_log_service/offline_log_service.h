@@ -41,6 +41,7 @@ enum offline_log_category {
 	OFFLINE_LOG_CAT_BMS,         /* battery management system           */
 	OFFLINE_LOG_CAT_MPPT,        /* solar charge controller             */
 	OFFLINE_LOG_CAT_LASER,       /* laser rangefinder 1/2               */
+	OFFLINE_LOG_CAT_IMU,         /* WIT-SINAT IMU (luffing-jib only)    */
 	OFFLINE_LOG_CAT_OTA,         /* firmware update / confirm / revert  */
 	OFFLINE_LOG_CAT_FAULT,       /* fatal record, reset reason, coredump */
 	OFFLINE_LOG_CAT_COUNT,

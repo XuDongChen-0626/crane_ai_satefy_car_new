@@ -24,6 +24,20 @@ LOG_MODULE_REGISTER(imu_sample_service, CONFIG_LOG_DEFAULT_LEVEL);
 #define IMU_DEG_SCALE_MDEG 180000LL
 #define IMU_RAW_FULL_SCALE 32768LL
 
+/*
+ * While the IMU link is down every poll fails, and each failed poll also makes
+ * the Modbus core print "Client wait-for-RX timeout" at warning level. Two
+ * things keep an unpowered/miswired IMU from flooding the console:
+ *   - the poll interval backs off on consecutive failures
+ *     (50 -> 100 -> ... -> IMU_SAMPLE_ERROR_BACKOFF_MAX_MS), and a recovered
+ *     link is picked up within that cap;
+ *   - offline reports are throttled to one line per
+ *     CONFIG_IMU_SAMPLE_LOG_THROTTLE_MS. The first failure of a streak and the
+ *     recovery are always logged.
+ */
+#define IMU_SAMPLE_ERROR_BACKOFF_MAX_MS 1000U
+#define IMU_SAMPLE_ERROR_BACKOFF_SHIFT_MAX 5U
+
 struct imu_sample_handler_entry {
 	imu_sample_handler_t handler;
 	void *user_data;
@@ -40,6 +54,54 @@ static int32_t imu_raw_to_mdeg(int16_t raw)
 {
 	return (int32_t)(((int64_t)raw * IMU_DEG_SCALE_MDEG) /
 			 IMU_RAW_FULL_SCALE);
+}
+
+static uint32_t imu_sample_sleep_ms(uint32_t error_streak)
+{
+	uint32_t period_ms = (uint32_t)CONFIG_IMU_SAMPLE_PERIOD_MS;
+	uint32_t shift = MIN(error_streak,
+			     (uint32_t)IMU_SAMPLE_ERROR_BACKOFF_SHIFT_MAX);
+	uint32_t sleep_ms = period_ms << shift;
+
+	return MIN(sleep_ms, (uint32_t)IMU_SAMPLE_ERROR_BACKOFF_MAX_MS);
+}
+
+/* Earliest uptime at which the next "still offline" line may be printed. */
+static int64_t imu_offline_log_next_ms;
+
+/*
+ * Throttled offline report: only the sample thread calls this, so the timestamp
+ * needs no locking.
+ */
+static void imu_sample_log_offline(int error, uint32_t consecutive_errors)
+{
+	int64_t now = k_uptime_get();
+
+	if (now < imu_offline_log_next_ms) {
+		return;
+	}
+
+	if (consecutive_errors <= 1U) {
+		LOG_WRN("IMU offline: last error %d", error);
+	} else {
+		LOG_WRN("IMU still offline: %u consecutive errors, "
+			"last error %d",
+			consecutive_errors, error);
+	}
+
+	imu_offline_log_next_ms = now + CONFIG_IMU_SAMPLE_LOG_THROTTLE_MS;
+}
+
+static void imu_sample_log_recovered(uint32_t consecutive_errors)
+{
+	if (consecutive_errors == 0U) {
+		return;
+	}
+
+	/* Let the next failure be reported immediately again. */
+	imu_offline_log_next_ms = 0;
+
+	LOG_INF("IMU online again after %u failed polls", consecutive_errors);
 }
 
 static void imu_sample_dispatch_latest(void)
@@ -177,6 +239,7 @@ int imu_sample_service_register_handler(imu_sample_handler_t handler,
 static void imu_sample_service_thread(void *arg1, void *arg2, void *arg3)
 {
 	bool backend_ready = false;
+	uint32_t consecutive_errors = 0U;
 
 	ARG_UNUSED(arg1);
 	ARG_UNUSED(arg2);
@@ -195,12 +258,14 @@ static void imu_sample_service_thread(void *arg1, void *arg2, void *arg3)
 			ret = imu_backend_init();
 			if (ret != 0) {
 				imu_sample_update_error(ret);
-				LOG_WRN_RATELIMIT("IMU backend init failed: %d",
-						  ret);
-				k_sleep(K_MSEC(CONFIG_IMU_SAMPLE_PERIOD_MS));
+				consecutive_errors++;
+				imu_sample_log_offline(ret, consecutive_errors);
+				k_sleep(K_MSEC(
+					imu_sample_sleep_ms(consecutive_errors)));
 				continue;
 			}
 			backend_ready = true;
+			consecutive_errors = 0U;
 			LOG_INF("IMU sample service started: backend=%s "
 				"period=%u ms",
 				imu_sample_service_backend_name(),
@@ -214,17 +279,20 @@ static void imu_sample_service_thread(void *arg1, void *arg2, void *arg3)
 			(uint32_t)k_cyc_to_us_floor64(elapsed_cycles);
 
 		if (ret == 0) {
+			imu_sample_log_recovered(consecutive_errors);
+			consecutive_errors = 0U;
 			imu_sample_update_success(&backend_sample,
 						  read_duration_us);
 		} else {
 			imu_sample_update_error(ret);
-			LOG_WRN_RATELIMIT("IMU read failed: %d", ret);
+			consecutive_errors++;
+			imu_sample_log_offline(ret, consecutive_errors);
 			if (ret == -ENODEV) {
 				backend_ready = false;
 			}
 		}
 
-		k_sleep(K_MSEC(CONFIG_IMU_SAMPLE_PERIOD_MS));
+		k_sleep(K_MSEC(imu_sample_sleep_ms(consecutive_errors)));
 	}
 }
 

@@ -104,7 +104,7 @@ static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(27U, false),  /* CCTV offline */
 	COIL_ROW(28U, false),  /* sleep status */
 	COIL_ROW(29U, false),  /* bridge power status */
-	COIL_ROW(30U, false),
+	COIL_ROW(30U, false),  /* IMU not readable (luffing-jib only) */
 	COIL_ROW(31U, false),
 	COIL_ROW(32U, false),
 	COIL_ROW(33U, false),
@@ -158,10 +158,14 @@ static struct modbus_data_model_input input_register_table[] __dtcm_data_section
 	INPUT_ROW(31U, 0U),
 	INPUT_ROW(32U, 0U),  /* laser1 distance */
 	INPUT_ROW(33U, 0U),  /* laser2 distance */
-	INPUT_ROW(INPUT_REG_IMU_ROLL_HIGH, 0U),  /* IMU roll high (mdeg) */
-	INPUT_ROW(INPUT_REG_IMU_ROLL_LOW, 0U),   /* IMU roll low (mdeg) */
-	INPUT_ROW(INPUT_REG_IMU_PITCH_HIGH, 0U), /* IMU pitch high (mdeg) */
-	INPUT_ROW(INPUT_REG_IMU_PITCH_LOW, 0U),  /* IMU pitch low (mdeg) */
+	/* IMU roll/pitch (int32 millidegree): start at the out-of-range
+	 * sentinel (INT32_MIN) so the host sees "no valid attitude yet" until
+	 * the first successful sample, and again after the health service
+	 * detects the IMU offline. */
+	INPUT_ROW(INPUT_REG_IMU_ROLL_HIGH, IMU_OFFLINE_SENTINEL_HIGH),
+	INPUT_ROW(INPUT_REG_IMU_ROLL_LOW, IMU_OFFLINE_SENTINEL_LOW),
+	INPUT_ROW(INPUT_REG_IMU_PITCH_HIGH, IMU_OFFLINE_SENTINEL_HIGH),
+	INPUT_ROW(INPUT_REG_IMU_PITCH_LOW, IMU_OFFLINE_SENTINEL_LOW),
 	INPUT_ROW(38U, 0U),
 	INPUT_ROW(39U, 0U),
 	INPUT_ROW(40U, 0U),

@@ -40,6 +40,20 @@ config OFFLINE_LOG_BASE_DIR
 	  Root directory that holds date directories and the pending
 	  directory, relative to the mount point.
 
+config OFFLINE_LOG_FILE_PREFIX
+	string "Offline log file name prefix"
+	default "car_luffing" if CAR_CRANE_TYPE_LUFFING_JIB
+	default "car_flat"
+	depends on OFFLINE_LOG_SERVICE
+	help
+	  Log files are named
+	    <prefix>_<date>_<time>_<seq>.log       (dated files)
+	    <prefix>_pending_boot_<seq>.log        (no trusted time yet)
+	  so a file copied off the SD card identifies the product variant by
+	  itself. The value follows the crane type selected by the application
+	  Kconfig (car_flat / car_luffing); override it in a product config only
+	  when a build must keep a different tag.
+
 config OFFLINE_LOG_QUEUE_SIZE
 	int "Offline log message queue size (records)"
 	default 64
@@ -97,9 +111,9 @@ config OFFLINE_LOG_PENDING_MAX_TOTAL_KB
 	  trusted time. Pending files are not covered by the date-directory
 	  retention policy, so without this cap they could grow without bound
 	  on a device that is never calibrated. When the cap is exceeded the
-	  oldest pending_boot_*.log files are deleted (newest/current file is
-	  kept). Once trusted time is available, pending files are still
-	  migrated to date directories instead of being deleted.
+	  oldest <prefix>_pending_boot_*.log files are deleted (newest/current
+	  file is kept). Once trusted time is available, pending files are
+	  still migrated to date directories instead of being deleted.
 
 config OFFLINE_LOG_FREE_SPACE_MIN_KB
 	int "Minimum free SD space kept by cleanup in KB"

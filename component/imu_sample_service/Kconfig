@@ -36,6 +36,18 @@ config IMU_SAMPLE_THREAD_PRIORITY
 	default 7
 	depends on IMU_SAMPLE_SERVICE
 
+config IMU_SAMPLE_LOG_THROTTLE_MS
+	int "Minimum interval between repeated IMU offline log lines (ms)"
+	default 10000
+	range 100 600000
+	depends on IMU_SAMPLE_SERVICE
+	help
+	  While the IMU stays offline the sample service emits at most one log
+	  line per this interval; the first failure of a streak and the recovery
+	  are always logged. Every failed poll also makes the Modbus core print
+	  "Client wait-for-RX timeout", so throttling here keeps an unpowered or
+	  miswired IMU from flooding the console.
+
 config IMU_MODBUS_IFACE_NAME
 	string "IMU Modbus interface name"
 	default "imu-modbus"
@@ -54,7 +66,23 @@ config IMU_MODBUS_BAUD
 
 config IMU_MODBUS_RX_TIMEOUT_US
 	int "IMU Modbus RX timeout in microseconds"
-	default 20000
+	default 100000
 	depends on IMU_BACKEND_WIT_SINAT_MODBUS
+	help
+	  Total time the Modbus client waits for the response ADU, counted from
+	  the moment the request is handed to the UART (the TX itself runs in
+	  the background).
+
+	  At 9600 baud the budget has to cover the whole round trip:
+	    - 8-byte request  : ~9.2 ms (@11 bit/byte, no parity forces 2 stop bits)
+	    - 9-byte response : ~10.3 ms
+	    - RTU 3.5-char end-of-frame detection: ~4.0 ms
+	    - WIT-SINAT turnaround/latency + workqueue delay: several ms
+	  That is ~25..40 ms before the frame is even handed to the client, so a
+	  20000 us setting makes every single poll end in
+	  "Client wait-for-RX timeout" (-ETIMEDOUT), never a CRC error.
+
+	  The field-proven craner_cv3d_gimbal build used 50000 us on the same
+	  WIT-SINAT IMU; 100000 us adds margin for cold start and bus load.
 
 endmenu
