@@ -1,7 +1,7 @@
 {
   "Version": "4.0.0",
   "Base": {
-    "BoardName": "craner_car_stm32h743vit6",
+    "BoardName": "craner_car_stm32h743vit6_v3",
     "ProjectName": "craner_ai_safety_car",
     "ProductId": 61,
     "DeviceId": 36,

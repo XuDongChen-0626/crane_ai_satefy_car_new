@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
@@ -364,6 +365,56 @@ int imu_sample_service_shell_stats(const struct shell *shell,
 	return 0;
 }
 
+/*
+ * Bring-up aid: run this right after a "Client wait-for-RX timeout" and it
+ * shows whether the poll actually pulled bytes out of the UART.
+ *   uart_err = none + dir_pin_raw = 0 (receive)
+ *       -> nothing reached the UART: check the transceiver RO -> (isolator) ->
+ *          MCU RX path and the field wiring.
+ *   uart_err = overrun
+ *       -> bytes arrived but the driver did not read them (RX not enabled or
+ *          drained in time).
+ *   uart_err = framing / noise
+ *       -> bytes arrived with the wrong shape: baud/stop-bit mismatch or an
+ *          inverted or held RX line.
+ */
+int imu_sample_service_shell_diag(const struct shell *shell,
+				  size_t argc, char **argv)
+{
+	struct imu_sample sample;
+	struct imu_sample_stats stats;
+	uint32_t err;
+	int de;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	(void)imu_sample_service_get_latest(&sample);
+	(void)imu_sample_service_get_stats(&stats);
+
+	err = imu_backend_uart_err();
+	de = imu_backend_dir_pin_raw();
+
+	shell_print(shell, "backend: %s", imu_sample_service_backend_name());
+	if (err == 0U) {
+		shell_print(shell, "uart_err: none");
+	} else {
+		shell_print(shell, "uart_err: 0x%08x%s%s%s%s", err,
+			    (err & UART_ERROR_OVERRUN) ? " overrun" : "",
+			    (err & UART_ERROR_PARITY) ? " parity" : "",
+			    (err & UART_ERROR_FRAMING) ? " framing" : "",
+			    (err & UART_ERROR_NOISE) ? " noise" : "");
+	}
+	shell_print(shell, "dir_pin_raw: %d (%s)", de,
+		    de == 1 ? "transmit" : (de == 0 ? "receive" : "n/a"));
+	shell_print(shell, "online: %s seq: %u last_error: %d",
+		    sample.online ? "true" : "false", sample.seq,
+		    sample.last_error);
+	shell_print(shell, "consecutive_error_count: %u",
+		    stats.consecutive_error_count);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(imu_cmds,
 	SHELL_CMD(sample, NULL, "Show latest IMU sample.",
 		  imu_sample_service_shell_sample),
@@ -371,6 +422,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(imu_cmds,
 		  imu_sample_service_shell_stats),
 	SHELL_CMD(status, NULL, "Show IMU sample service status.",
 		  imu_sample_service_shell_status),
+	SHELL_CMD(diag, NULL,
+		  "Bring-up diagnostics: UART error flags + RS485 direction pin.",
+		  imu_sample_service_shell_diag),
 	SHELL_SUBCMD_SET_END);
 
 SHELL_CMD_REGISTER(imu, &imu_cmds, "IMU sample service commands.", NULL);

@@ -23,6 +23,7 @@
 #include "modbus_data_model.h"
 #include "pwr_stm32.h"
 #include "board.h"
+#include "car_supervisor.h"
 #include "osal_zephyr.h"
 #include "offline_log_service.h"
 #if defined(CONFIG_TIME_RTC_TRUST_STORE)
@@ -391,6 +392,11 @@ static void enter_standby(void)
 				OFFLINE_LOG_LEVEL_INF,
 				"entering STM32 hard standby, RTC alarm "
 				"will wake the system");
+	(void)offline_log_sync();
+
+	/* Cut the rails the car controls before the MCU powers down; the pins
+	 * float during standby (hardware has no pull-downs, which is accepted). */
+	car_supervisor_standby_prepare();
 	(void)offline_log_sync();
 	k_msleep(200);
 

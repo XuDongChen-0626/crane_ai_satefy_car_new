@@ -75,23 +75,19 @@ static int car_modbus_store_init(void)
 
 static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(0U, false),  /* reboot command */
-	COIL_ROW(1U, false),  /* 3V3 power command (0 = on) */
-	COIL_ROW(2U, false),  /* 5V power command */
 	COIL_ROW(3U, false),  /* laser power command */
 	COIL_ROW(4U, false),  /* 4G power command */
-	COIL_ROW(5U, false),  /* bridge power command (reserved) */
+	COIL_ROW(5U, false),  /* bridge power command (bridge rail only on V3) */
 	COIL_ROW(6U, false),  /* allow hardware standby */
 	COIL_ROW(7U, false),  /* power save command (reserved) */
 	COIL_ROW(8U, false),  /* sleep mode command */
-	COIL_ROW(9U, false),
+	COIL_ROW(9U, false),  /* CCTV power command (V3 independent rail) */
 	COIL_ROW(10U, false),
 	COIL_ROW(11U, false),
 	COIL_ROW(12U, false),
 	COIL_ROW(13U, false),
 	COIL_ROW(14U, false),
 	COIL_ROW(15U, false),
-	COIL_ROW(16U, false),  /* 3V3 status (0 = on) */
-	COIL_ROW(17U, false),  /* 5V status */
 	COIL_ROW(18U, false),  /* laser status */
 	COIL_ROW(19U, false),  /* 4G status */
 	COIL_ROW(20U, false),  /* power save status */
@@ -105,7 +101,7 @@ static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(28U, false),  /* sleep status */
 	COIL_ROW(29U, false),  /* bridge power status */
 	COIL_ROW(30U, false),  /* IMU not readable (luffing-jib only) */
-	COIL_ROW(31U, false),
+	COIL_ROW(31U, false),  /* CCTV power status (0 = on) */
 	COIL_ROW(32U, false),
 	COIL_ROW(33U, false),
 	COIL_ROW(34U, false),

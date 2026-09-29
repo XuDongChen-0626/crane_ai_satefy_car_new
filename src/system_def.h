@@ -106,17 +106,15 @@ extern "C" {
 
 /* ------------------ Coils (FC01/05/15) ----------------------------- */
 #define COIL_REG_CMD_REBOOT           0U
-#define COIL_REG_CMD_3V3_EN           1U
-#define COIL_REG_CMD_5V_EN            2U
 #define COIL_REG_CMD_LASER_EN         3U
 #define COIL_REG_CMD_4G_EN            4U
 #define COIL_REG_CMD_BRIDGE_EN        5U
 #define COIL_REG_CMD_IS_ENTRY_STANDBY 6U
 #define COIL_REG_CMD_IS_IN_POWER_SAVE 7U
 #define COIL_REG_IS_ENTRY_SLEEP_CMD   8U
+/* CCTV has its own rail on the V3 main board (12V_CCTV / PF5_CCTV_CT). */
+#define COIL_REG_CMD_CCTV_EN          9U
 
-#define COIL_REG_STATUS_3V3    16U
-#define COIL_REG_STATUS_5V     17U
 #define COIL_REG_STATUS_LASER  18U
 #define COIL_REG_STATUS_4G     19U
 #define COIL_REG_STATUS_IS_POWER_SAVE 20U
@@ -132,6 +130,8 @@ extern "C" {
 /* IMU (luffing-jib trolley only). Same convention as the other readable
  * flags: 1 = the module did not answer in time (not readable / error). */
 #define COIL_REG_IMU_IS_READABLE      30U
+/* CCTV power status, same polarity convention as the other rails: 0 = on. */
+#define COIL_REG_STATUS_CCTV          31U
 
 /* ------------------------------------------------------------------ */
 /* Crane type                                                          */

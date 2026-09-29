@@ -170,38 +170,33 @@ static void process_sys_monitor_logic(void)
 /* ------------------------------------------------------------------ */
 /* Power control (1 s period)                                          */
 /* ------------------------------------------------------------------ */
-static void set_3v3_power(bool on)
-{
-	GPIO_WRITE(power_3v_gpio, on);
-	(void)modbus_data_model_write_coil(COIL_REG_STATUS_3V3, on ? 0U : 1U);
-}
-
-static void set_5v_power(bool on)
-{
-	GPIO_WRITE(power_5v_gpio, on);
-	(void)modbus_data_model_write_coil(COIL_REG_STATUS_5V, on ? 0U : 1U);
-}
-
+/* All rails on the V3 board are active high (GPIO_ACTIVE_HIGH in the DTS). */
 static void set_laser_power(bool on)
 {
-	/* power_laser is declared GPIO_ACTIVE_LOW in the DTS: logical 1 = on. */
-	GPIO_WRITE(power_laser_gpio, on);
+	GPIO_WRITE(laser_en_gpio, on);
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_LASER, on ? 0U : 1U);
 }
 
 static void set_bridge_power(bool on)
 {
-	GPIO_WRITE(bridge_en_gpio, on);
+	GPIO_WRITE(bridge_ct_gpio, on);
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
+}
+
+static void set_cctv_power(bool on)
+{
+	GPIO_WRITE(cctv_ct_gpio, on);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_CCTV, on ? 0U : 1U);
 }
 
 /* ------------------------------------------------------------------ */
 /* Device auto recovery: power-cycle the remote device after it has    */
 /* been unreachable for a while, instead of resetting the MCU.         */
 /*                                                                     */
-/* CCTV and bridge share the same supply rail (bridge_en, PB3). A      */
-/* power cycle therefore restarts both devices, and both get the same  */
-/* power-on boot grace (default 90 s; CCTV typically needs ~50 s).      */
+/* On the V3 main board CCTV and bridge have independent rails         */
+/* (PF5_CCTV_CT / PF4_WQ_CT), so each device is restarted on its own   */
+/* and keeps its own power-on boot grace (default 90 s; CCTV typically */
+/* needs ~50 s to come up).                                            */
 /* ------------------------------------------------------------------ */
 
 #define NETDEV_FAIL_BEFORE_CYCLE 10U    /* ~10 s of failed probes */
@@ -210,33 +205,42 @@ static void set_bridge_power(bool on)
 
 struct netdev_guard {
 	const char *name;
+	void (*set_power)(bool on);
 	uint16_t fail_count;
 	uint16_t restart_count;
 	bool abnormal;
+	int64_t grace_until_ms;
 };
 
 static struct netdev_guard cctv_guard = {
 	.name = "CCTV",
+	.set_power = set_cctv_power,
 };
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static struct netdev_guard bridge_guard = {
 	.name = "bridge",
+	.set_power = set_bridge_power,
 };
 #endif
 
-static int64_t netdev_shared_grace_until_ms;
 static bool netdev_grace_started;
 static bool netdev_local_ready;
 static bool netdev_health_suspended;
 
+/* (Re)start the boot grace of one device after it was powered on. */
+static void netdev_start_grace(struct netdev_guard *g)
+{
+	g->grace_until_ms = k_uptime_get() + CONFIG_CAR_NETDEV_BOOT_GRACE_MS;
+	g->fail_count = 0U;
+}
+
+/* Boot / wake-up: both devices just got power (or were already running). */
 static void netdev_reset_shared_grace(void)
 {
-	netdev_shared_grace_until_ms =
-		k_uptime_get() + CONFIG_CAR_NETDEV_BOOT_GRACE_MS;
-	cctv_guard.fail_count = 0U;
+	netdev_start_grace(&cctv_guard);
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	bridge_guard.fail_count = 0U;
+	netdev_start_grace(&bridge_guard);
 #endif
 }
 
@@ -250,13 +254,13 @@ static void netdev_power_cycle(struct netdev_guard *g)
 				g->name, NETDEV_FAIL_BEFORE_CYCLE,
 				(unsigned int)(g->restart_count + 1U));
 
-	/* Shared rail: cutting this rail also restarts the other device. */
-	set_bridge_power(false);
+	/* Independent rails on V3: only the failing device is cut. */
+	g->set_power(false);
 	k_msleep(NETDEV_POWER_OFF_MS);
-	set_bridge_power(true);
+	g->set_power(true);
 
 	g->restart_count++;
-	netdev_reset_shared_grace();
+	netdev_start_grace(g);
 }
 
 static void netdev_probe_result(struct netdev_guard *g, bool online)
@@ -285,7 +289,7 @@ static void netdev_probe_result(struct netdev_guard *g, bool online)
 	/* Failures inside the boot grace window are not counted and must not
 	 * trigger a power cycle; only the real online state is propagated (the
 	 * health reporting path handles that separately). */
-	if (k_uptime_get() < netdev_shared_grace_until_ms) {
+	if (k_uptime_get() < g->grace_until_ms) {
 		return;
 	}
 
@@ -346,10 +350,11 @@ static int cmd_netguard_clear(const struct shell *shell, size_t argc,
 	ARG_UNUSED(argv);
 
 	netdev_reset_state(&cctv_guard);
+	cctv_guard.grace_until_ms = 0;
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	netdev_reset_state(&bridge_guard);
+	bridge_guard.grace_until_ms = 0;
 #endif
-	netdev_shared_grace_until_ms = 0;
 	(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
 				OFFLINE_LOG_LEVEL_INF,
 				"netguard counters cleared manually");
@@ -395,17 +400,13 @@ static void power_control_logic(void)
 
 	if (sleep_cmd == 1U) {
 		if (sleep_status == 0U) {
-			LOG_INF("Enter SLEEP Mode: all peripherals OFF");
+			LOG_INF("Enter SLEEP Mode: laser/CCTV rails off");
 			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 						OFFLINE_LOG_LEVEL_INF,
-						"entering sleep mode, all "
-						"power rails off");
-			set_3v3_power(false);
-			set_5v_power(false);
+						"entering soft sleep, laser and "
+						"CCTV rails off");
 			set_laser_power(false);
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-			set_bridge_power(false);
-#endif
+			set_cctv_power(false);
 			is_power_sleep_flag = 1U;
 			(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
 		}
@@ -416,49 +417,18 @@ static void power_control_logic(void)
 		LOG_INF("Exit SLEEP Mode");
 		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 					OFFLINE_LOG_LEVEL_INF,
-					"exiting sleep mode, power rails on");
-		set_3v3_power(true);
-		set_5v_power(true);
+					"exiting soft sleep, laser and CCTV "
+					"rails on");
 		set_laser_power(true);
-		set_bridge_power(true);
+		set_cctv_power(true);
 		is_power_sleep_flag = 0U;
 		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
-		netdev_reset_shared_grace();
+		/* Only CCTV lost power while sleeping, so only its boot grace
+		 * has to be restarted. */
+		netdev_start_grace(&cctv_guard);
 	}
 
 	/* ---------------- individual rail commands ---------------- */
-	(void)modbus_data_model_read_coil(COIL_REG_CMD_3V3_EN, &cmd);
-	(void)modbus_data_model_read_coil(COIL_REG_STATUS_3V3, &status);
-	if (cmd == 0U && status == 1U) {
-		LOG_INF("3.3V Power ON");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_INF,
-					"3v3 rail on");
-		set_3v3_power(true);
-	} else if (cmd == 1U && status == 0U) {
-		LOG_INF("3.3V Power OFF");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"3v3 rail off");
-		set_3v3_power(false);
-	}
-
-	(void)modbus_data_model_read_coil(COIL_REG_CMD_5V_EN, &cmd);
-	(void)modbus_data_model_read_coil(COIL_REG_STATUS_5V, &status);
-	if (cmd == 0U && status == 1U) {
-		LOG_INF("5V Power ON");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_INF,
-					"5v rail on");
-		set_5v_power(true);
-	} else if (cmd == 1U && status == 0U) {
-		LOG_INF("5V Power OFF");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"5v rail off");
-		set_5v_power(false);
-	}
-
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER, &status);
 	if (cmd == 0U && status == 1U) {
@@ -475,8 +445,65 @@ static void power_control_logic(void)
 		set_laser_power(false);
 	}
 
-	/* Bridge independent control stays commented out (same as old code). */
-	(void)cmd; (void)status;
+	/* Bridge rail (C5 command / C29 status): V3 has its own 12V_WQ switch. */
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_BRIDGE_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_BRIDGE, &status);
+	if (cmd == 0U && status == 1U) {
+		LOG_INF("BRIDGE Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"bridge power rail on");
+		set_bridge_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOG_INF("BRIDGE Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"bridge power rail off");
+		set_bridge_power(false);
+	}
+
+	/* CCTV rail (C9 command / C31 status): independent 12V_CCTV switch. */
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_CCTV_EN, &cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_CCTV, &status);
+	if (cmd == 0U && status == 1U) {
+		LOG_INF("CCTV Power ON");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"cctv power rail on");
+		set_cctv_power(true);
+	} else if (cmd == 1U && status == 0U) {
+		LOG_INF("CCTV Power OFF");
+		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_WRN,
+					"cctv power rail off");
+		set_cctv_power(false);
+	}
+}
+
+/*
+ * Called right before entering STM32 standby (RTC scheduled power-off with the
+ * hardware-standby coil set): cut every rail the car controls so the field
+ * devices are off while the MCU is powered down. The pins float during
+ * standby, which the hardware accepts.
+ *
+ * Soft sleep (sleep coil C8) is different: it only cuts the laser and CCTV
+ * rails and keeps the bridge, the RS485 devices and the external 12V supply
+ * (PF3_BMQ_EN) powered so Modbus TCP stays reachable.
+ */
+void car_supervisor_standby_prepare(void)
+{
+	LOG_INF("[PWR] standby: rails off");
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
+				"standby: laser/bridge/cctv/12v/485/eth off");
+
+	set_laser_power(false);
+	set_bridge_power(false);
+	set_cctv_power(false);
+	GPIO_WRITE(rs485_en_gpio, 0);
+	GPIO_WRITE(eth_en_gpio, 0);
+	/* Master enable of the external 12V rail (PF3_BMQ_EN): last one off, so
+	 * every device behind it (IMU, BMS/MPPT, camera) is unpowered too. */
+	GPIO_WRITE(ext_12v_en_gpio, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -564,43 +591,18 @@ static void net_probe_logic(void)
 			(unsigned int)CONFIG_CAR_NETDEV_BOOT_GRACE_MS);
 	}
 
-	if (k_uptime_get() < netdev_shared_grace_until_ms) {
-		/* Power-on grace: probe normally and report the REAL state.
-		 * Failures are not counted and never power-cycle during this
-		 * window, but a device that is actually offline is reported as
-		 * offline (no fake "online"/"system normal" entries).
-		 */
-		bool cctv_ok =
-			tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1;
-
-		netdev_probe_result(&cctv_guard, cctv_ok);
-		if (cctv_ok) {
-			sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
-			LOG_INF_RATELIMIT("CCTV service is ONLINE!");
-		} else {
-			LOG_WRN_RATELIMIT("CCTV service is OFFLINE "
-					  "(boot grace, power-cycle disabled)");
-		}
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-		bool bridge_ok =
-			tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1;
-
-		netdev_probe_result(&bridge_guard, bridge_ok);
-		if (bridge_ok) {
-			sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
-			LOG_INF_RATELIMIT("BRIDGE service is ONLINE!");
-		} else {
-			LOG_WRN_RATELIMIT("BRIDGE service is OFFLINE "
-					  "(boot grace, power-cycle disabled)");
-		}
-#endif
-		return;
-	}
-
+	/* Probe every device on every cycle and report the REAL state. A device
+	 * inside its own power-on grace window is reported offline when it
+	 * really is offline, but the failure is not counted and therefore never
+	 * triggers a power cycle (see netdev_probe_result()). */
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
 		netdev_probe_result(&cctv_guard, true);
 		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
+	} else if (k_uptime_get() < cctv_guard.grace_until_ms) {
+		netdev_probe_result(&cctv_guard, false);
+		LOG_WRN_RATELIMIT("CCTV service is OFFLINE "
+				  "(boot grace, power-cycle disabled)");
 	} else {
 		netdev_probe_result(&cctv_guard, false);
 		LOG_ERR_RATELIMIT("CCTV Service is OFFLINE!!!");
@@ -611,6 +613,10 @@ static void net_probe_logic(void)
 		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
 		netdev_probe_result(&bridge_guard, true);
 		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
+	} else if (k_uptime_get() < bridge_guard.grace_until_ms) {
+		netdev_probe_result(&bridge_guard, false);
+		LOG_WRN_RATELIMIT("BRIDGE service is OFFLINE "
+				  "(boot grace, power-cycle disabled)");
 	} else {
 		netdev_probe_result(&bridge_guard, false);
 		LOG_ERR_RATELIMIT("BRIDGE Service is OFFLINE!!!");
@@ -636,7 +642,8 @@ static void power_control_thread(void *a, void *b, void *c)
 {
 	(void)a; (void)b; (void)c;
 
-	GPIO_WRITE(bridge_en_gpio, 1);
+	/* Bridge rail on at boot (same as the old board). */
+	GPIO_WRITE(bridge_ct_gpio, 1);
 	for (;;) {
 		power_control_logic();
 		k_msleep(1000);

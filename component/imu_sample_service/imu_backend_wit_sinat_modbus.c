@@ -12,6 +12,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/modbus/modbus.h>
 
@@ -19,6 +23,9 @@ LOG_MODULE_REGISTER(imu_backend, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define WIT_SINAT_ANGLE_REG_START 0x003d
 #define WIT_SINAT_ANGLE_REG_COUNT 2
+
+/* The Modbus RTU interface lives on the parent UART of the "imu-modbus" node. */
+#define WIT_SINAT_UART DEVICE_DT_GET(DT_PARENT(DT_NODELABEL(imu_modbus)))
 
 static int wit_sinat_modbus_iface = -1;
 static bool wit_sinat_modbus_ready;
@@ -95,4 +102,30 @@ int imu_backend_fetch(struct imu_backend_sample *sample)
 	sample->roll_raw = (int16_t)regs[0];
 	sample->pitch_raw = (int16_t)regs[1];
 	return 0;
+}
+
+uint32_t imu_backend_uart_err(void)
+{
+	if (!device_is_ready(WIT_SINAT_UART)) {
+		return 0U;
+	}
+
+	return (uint32_t)uart_err_check(WIT_SINAT_UART);
+}
+
+int imu_backend_dir_pin_raw(void)
+{
+#if DT_NODE_HAS_PROP(DT_NODELABEL(imu_modbus), de_gpios)
+	static const struct gpio_dt_spec de =
+		GPIO_DT_SPEC_GET(DT_NODELABEL(imu_modbus), de_gpios);
+
+	if (!gpio_is_ready_dt(&de)) {
+		return -ENODEV;
+	}
+
+	/* Raw read: 1 = pin high = RS485 driver enabled (transmit). */
+	return gpio_pin_get_raw(de.port, de.pin);
+#else
+	return -ENOTSUP;
+#endif
 }

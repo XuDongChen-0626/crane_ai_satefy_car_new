@@ -4,6 +4,7 @@
  */
 #include "modbus_rtu_master.h"
 
+#include "board.h"
 #include "system_def.h"
 #include "am_modbus_port.h"
 
@@ -18,7 +19,9 @@ LOG_MODULE_REGISTER(car_modbus_master, CONFIG_LOG_DEFAULT_LEVEL);
 static modbus_uart_t modbus_uart7 = {
 	.dev = DEVICE_DT_GET(DT_NODELABEL(uart7)),
 	.baudrate = 9600U,
-	.en_gpio = NULL,
+	/* V3: RS485 #3 (flat-top board) needs explicit direction control on
+	 * PG10; high = transmit, low = receive. */
+	.en_gpio = &bms_rs485_re_gpio,
 };
 
 modbusHandler_t bms_mppt_master;
@@ -32,7 +35,7 @@ void init_modbus_master(void)
 	bms_mppt_master.port = &modbus_uart7;
 	bms_mppt_master.u8id = 0;
 	bms_mppt_master.u16timeOut = 500;
-	bms_mppt_master.en_gpio = NULL;
+	bms_mppt_master.en_gpio = &bms_rs485_re_gpio;
 	bms_mppt_master.u16regs = modbus_master_buf;
 	bms_mppt_master.u16regsize = sizeof(modbus_master_buf) / sizeof(modbus_master_buf[0]);
 	bms_mppt_master.xTypeHW = USART_HW;

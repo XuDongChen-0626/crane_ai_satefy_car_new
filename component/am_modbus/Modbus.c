@@ -227,6 +227,32 @@ static void modbus_uart_start_rx(modbusHandler_t *modH)
 	uart_irq_rx_enable(modH->port->dev);
 }
 
+/*
+ * RS-485 direction control: uart_poll_out() only waits for the UART to accept
+ * the byte (TXE), not for it to leave the shift register. sendTxBuffer()
+ * releases the driver-enable pin as soon as this function returns, so without
+ * waiting for transmission-complete the last character of the frame (CRC low
+ * byte) is still on the wire when the transceiver switches back to receive and
+ * the slave sees a truncated frame. Wait for the TC flag here, bounded by three
+ * character times (12 bit/char) so a broken UART cannot hang the caller.
+ */
+static void modbus_uart_wait_tx_done(modbusHandler_t *modH)
+{
+	uint32_t baud = (modH->port->baudrate != 0U) ? modH->port->baudrate : 9600U;
+	uint32_t timeout_us = (3U * 12U * 1000000U) / baud;
+	uint32_t limit = k_us_to_cyc_ceil32(timeout_us);
+	uint32_t start = k_cycle_get_32();
+
+	while (!uart_irq_tx_complete(modH->port->dev))
+	{
+		if ((k_cycle_get_32() - start) > limit)
+		{
+			LOG_WRN("RS485 TX complete timeout");
+			break;
+		}
+	}
+}
+
 static void modbus_uart_send(modbusHandler_t *modH, const uint8_t *buf, uint16_t len)
 {
 	uint16_t i;
@@ -239,6 +265,13 @@ static void modbus_uart_send(modbusHandler_t *modH, const uint8_t *buf, uint16_t
 	for (i = 0U; i < len; i++)
 	{
 		uart_poll_out(modH->port->dev, buf[i]);
+	}
+
+	if (modH->en_gpio != NULL)
+	{
+		/* Hold the transceiver in transmit mode until the last byte has
+		 * really been shifted out (see helper above). */
+		modbus_uart_wait_tx_done(modH);
 	}
 }
 
@@ -1716,6 +1749,9 @@ if(modH->xTypeHW != TCP_HW)
         {
     		//enable transmitter, disable receiver to avoid echo on RS485 transceivers
     		gpio_pin_set_dt(modH->en_gpio, 1);
+    		/* Give the isolated direction circuit (optocoupler) time to
+    		 * enable the driver before the first start bit goes out. */
+    		k_busy_wait(100);
         }
 
 #if ENABLE_USART_DMA ==1
