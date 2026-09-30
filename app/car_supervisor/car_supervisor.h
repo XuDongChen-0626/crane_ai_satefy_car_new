@@ -13,6 +13,13 @@ void car_supervisor_start(void);
  */
 void car_supervisor_standby_prepare(void);
 
+/*
+ * Undo the prepare step when the MCU failed to enter standby (the WFI returned
+ * because a wake-up source was already pending): switch the supplies that the
+ * supervisor does not drive from host commands back on.
+ */
+void car_supervisor_standby_restore(void);
+
 #ifdef __cplusplus
 }
 #endif

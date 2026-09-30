@@ -451,6 +451,11 @@ static void enter_standby(void)
 	pwr_clear_wakeup_flags();
 	pwr_clear_standby_flag();
 	pwr_enter_standby();
+
+	/* Only reached when STANDBY was not entered (see pwr_enter_standby());
+	 * put the rails back so the car keeps working instead of staying
+	 * powered down half-way until the next reboot. */
+	car_supervisor_standby_restore();
 }
 
 /*
@@ -656,22 +661,35 @@ static void rtc_power_schedule_check(void)
 
 	if (now_hhmm != last_trigger_hhmm) {
 		if (now_hhmm == off_hhmm) {
-			LOG_INF("[PWR] Auto Trigger: Enter Soft Sleep");
-			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
 			last_trigger_hhmm = now_hhmm;
-			(void)offline_log_event(
-				OFFLINE_LOG_CAT_POWER,
-				OFFLINE_LOG_LEVEL_INF,
-				"RTC schedule: auto power-off at %02u:%02u "
-				"(soft sleep)",
-				off_hhmm >> 8, off_hhmm & 0xFFU);
 
 			(void)modbus_data_model_read_coil(COIL_REG_CMD_IS_ENTRY_STANDBY,
 							 &is_standby_flag);
 			if (is_standby_flag == 1U) {
+				/* Hard standby is not "soft sleep + power down":
+				 * car_supervisor_standby_prepare() cuts every
+				 * rail itself, and C8/C28 are deliberately left
+				 * clear so the car comes back running (not in
+				 * soft sleep) when the RTC alarm wakes it. */
 				uint8_t on_h_local = (uint8_t)((on_hhmm >> 8) & 0xFFU);
 				set_alarm_b(on_h_local, (uint8_t)(on_hhmm & 0xFFU));
+				(void)offline_log_event(
+					OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"RTC schedule: auto power-off at "
+					"%02u:%02u (hard standby)",
+					off_hhmm >> 8, off_hhmm & 0xFFU);
 				enter_standby();
+			} else {
+				LOG_INF("[PWR] Auto Trigger: Enter Soft Sleep");
+				(void)modbus_data_model_write_coil(
+					COIL_REG_IS_ENTRY_SLEEP_CMD, 1);
+				(void)offline_log_event(
+					OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"RTC schedule: auto power-off at "
+					"%02u:%02u (soft sleep)",
+					off_hhmm >> 8, off_hhmm & 0xFFU);
 			}
 		} else if (now_hhmm == on_hhmm) {
 			LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");

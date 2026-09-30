@@ -641,6 +641,25 @@ void car_supervisor_standby_prepare(void)
 	GPIO_WRITE(ext_12v_en_gpio, 0);
 }
 
+/*
+ * Reached only when pwr_enter_standby() returned, i.e. the MCU did not power
+ * down (a pending wake-up source refused STANDBY). The rails cut above have to
+ * come back, otherwise the car keeps running without its field devices and
+ * without a network and only a reboot could recover it. laser/bridge/CCTV are
+ * re-applied by power_control_logic() from the host coil commands, so only the
+ * supplies it does not drive are switched back on here.
+ */
+void car_supervisor_standby_restore(void)
+{
+	LOG_ERR("[PWR] standby not entered, restoring 485/eth/12V rails");
+	GPIO_WRITE(rs485_en_gpio, 1);
+	GPIO_WRITE(eth_en_gpio, 1);
+	GPIO_WRITE(ext_12v_en_gpio, 1);
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_ERR,
+				"standby entry failed, 485/eth/12V rails "
+				"restored");
+}
+
 /* ------------------------------------------------------------------ */
 /* TCP port probe for CCTV / bridge                                    */
 /* ------------------------------------------------------------------ */
