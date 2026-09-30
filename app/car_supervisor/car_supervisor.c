@@ -5,6 +5,7 @@
  */
 #include "car_supervisor.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
@@ -26,6 +27,7 @@
 #include "car_health.h"
 #include "network_manager_service.h"
 #include <zephyr/logging/log.h>
+#include <zephyr/logging/log_ctrl.h>
 LOG_MODULE_REGISTER(car_supervisor, CONFIG_LOG_DEFAULT_LEVEL);
 
 static uint16_t last_reported_status = 1U;
@@ -35,6 +37,96 @@ static uint16_t last_error_mask;
 /* ------------------------------------------------------------------ */
 /* System status aggregation (1 s period)                              */
 /* ------------------------------------------------------------------ */
+
+/*
+ * HOLDING_REG_SYSTEM_STATUS is the numeric value the host polls; the console
+ * prints the same state as text so a log can be read without the register
+ * table (1 normal / 2 sleep / 3 error, see src/system_def.h).
+ */
+static const char *car_main_status_name(uint16_t status)
+{
+	switch (status) {
+	case 1U:
+		return "normal";
+	case 2U:
+		return "sleep";
+	case 3U:
+		return "error";
+	default:
+		return "unknown";
+	}
+}
+
+struct car_status_fault {
+	const char *name;
+	bool failed;
+};
+
+/* Fill buf with the modules that currently report a fault, e.g. "bms,cctv". */
+static void car_status_faults_text(char *buf, size_t len,
+				   const struct car_status_fault *faults,
+				   size_t count)
+{
+	size_t used = 0U;
+
+	if (len == 0U) {
+		return;
+	}
+	buf[0] = '\0';
+
+	for (size_t i = 0U; i < count; i++) {
+		int n;
+
+		if (!faults[i].failed) {
+			continue;
+		}
+
+		n = snprintf(buf + used, len - used, "%s%s",
+			     (used != 0U) ? ", " : "", faults[i].name);
+		if (n < 0) {
+			break;
+		}
+		if ((size_t)n >= len - used) {
+			break; /* Truncated: the buffer is full. */
+		}
+		used += (size_t)n;
+	}
+}
+
+/*
+ * Publish the aggregated status: the register the host polls, the console line
+ * and the offline-log transitions. The sleep state goes through here as well,
+ * so entering sleep is recorded and the error set is dropped - a fault that is
+ * still present on wake-up is then reported again by the error-set check.
+ */
+static void car_report_main_status(uint16_t status, const char *faults)
+{
+	if (status != last_reported_status) {
+		last_reported_status = status;
+		if (status == 2U) {
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"system entered sleep state");
+		} else if (status == 1U) {
+			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
+						OFFLINE_LOG_LEVEL_INF,
+						"system status normal crane=%s",
+						CAR_CRANE_TYPE_NAME);
+		}
+	}
+
+	if (status == 3U) {
+		/* Append the modules behind the error state. */
+		LOG_INF_RATELIMIT("car_main_status: %s (%s)",
+				  car_main_status_name(status), faults);
+	} else {
+		LOG_INF_RATELIMIT("car_main_status: %s",
+				  car_main_status_name(status));
+	}
+
+	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS, status);
+}
+
 static void process_sys_monitor_logic(void)
 {
 	bool temp_sleep_flag = false;
@@ -56,8 +148,10 @@ static void process_sys_monitor_logic(void)
 
 	if (is_power_sleep_flag == 1U) {
 		car_main_status = 2U; /* sleep */
-		(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
-						    car_main_status);
+		/* Drop the error set so the same fault is reported again when the
+		 * car wakes up. */
+		last_error_mask = 0U;
+		car_report_main_status(car_main_status, "");
 		return;
 	}
 
@@ -119,6 +213,25 @@ static void process_sys_monitor_logic(void)
 	}
 #endif
 
+	char faults[48];
+	const struct car_status_fault fault_list[] = {
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+		{ "bms", err_bms },
+		{ "mppt", err_mppt },
+#endif
+		{ "laser1", err_laser1 },
+		{ "laser2", err_laser2 },
+		{ "cctv", err_cctv },
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+		{ "bridge", err_bridge },
+#else
+		{ "imu", err_imu },
+#endif
+	};
+
+	car_status_faults_text(faults, sizeof(faults), fault_list,
+			       ARRAY_SIZE(fault_list));
+
 	if (car_main_status == 3U) {
 		/* Log both the first error and later changes of the error set
 		 * (e.g. CCTV first, bridge a second later). */
@@ -148,23 +261,7 @@ static void process_sys_monitor_logic(void)
 		last_error_mask = 0U;
 	}
 
-	if (car_main_status != last_reported_status) {
-		last_reported_status = car_main_status;
-		if (car_main_status == 2U) {
-			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-						OFFLINE_LOG_LEVEL_INF,
-						"system entered sleep state");
-		} else if (car_main_status == 1U) {
-			(void)offline_log_event(OFFLINE_LOG_CAT_SYSTEM,
-						OFFLINE_LOG_LEVEL_INF,
-						"system status normal crane=%s",
-						CAR_CRANE_TYPE_NAME);
-		}
-	}
-
-	LOG_INF_RATELIMIT("car_main_status: %d", car_main_status);
-	(void)modbus_data_model_write_holding(HOLDING_REG_SYSTEM_STATUS,
-					    car_main_status);
+	car_report_main_status(car_main_status, faults);
 }
 
 /* ------------------------------------------------------------------ */
@@ -210,23 +307,61 @@ struct netdev_guard {
 	uint16_t restart_count;
 	bool abnormal;
 	int64_t grace_until_ms;
+	int8_t log_result;   /* last logged probe result, -1 = nothing yet */
+};
+
+/* Probe result as printed on the console (see netdev_log_state()). */
+enum netdev_log_result {
+	NETDEV_LOG_ONLINE,
+	NETDEV_LOG_OFFLINE_GRACE,
+	NETDEV_LOG_OFFLINE,
 };
 
 static struct netdev_guard cctv_guard = {
 	.name = "CCTV",
 	.set_power = set_cctv_power,
+	.log_result = -1,
 };
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static struct netdev_guard bridge_guard = {
 	.name = "bridge",
 	.set_power = set_bridge_power,
+	.log_result = -1,
 };
 #endif
 
 static bool netdev_grace_started;
 static bool netdev_local_ready;
 static bool netdev_health_suspended;
+
+/*
+ * Print the probe result once per state change. The probe itself runs every
+ * second, so a per-probe log repeated the same line forever (and its
+ * LOG_*_RATELIMIT() companion "Skipped N messages" as well). The transitions
+ * are what matters, and they are recorded in the offline log too.
+ */
+static void netdev_log_state(struct netdev_guard *g,
+			     enum netdev_log_result result)
+{
+	if ((int)g->log_result == (int)result) {
+		return;
+	}
+	g->log_result = (int8_t)result;
+
+	switch (result) {
+	case NETDEV_LOG_ONLINE:
+		LOG_INF("%s Service is ONLINE!", g->name);
+		break;
+	case NETDEV_LOG_OFFLINE_GRACE:
+		LOG_WRN("%s service is OFFLINE (boot grace, "
+			"power-cycle disabled)", g->name);
+		break;
+	default:
+		LOG_ERR("%s Service is OFFLINE!!!", g->name);
+		break;
+	}
+}
 
 /* (Re)start the boot grace of one device after it was powered on. */
 static void netdev_start_grace(struct netdev_guard *g)
@@ -545,6 +680,54 @@ static int tcp_port_probe(const char *target_ip, uint16_t port)
 	return (ret == 0) ? 1 : 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* network_manager_service log noise                                   */
+/* ------------------------------------------------------------------ */
+/*
+ * While the Ethernet carrier is down network_manager_service retries its
+ * interface bring-up every CONFIG_NETWORK_MANAGER_IF_UP_RETRY_PERIOD_MS and
+ * prints one warning per attempt: once the interface is administratively up
+ * but not running (no carrier yet) net_if_up() answers -EALREADY, which the
+ * module reports as a failure. That is an expected condition on a trolley
+ * whose bridge is still booting or whose cable is unplugged, so the module is
+ * kept at ERR level while the link is down and its compiled-in level is
+ * restored as soon as the carrier is back.
+ *
+ * The submodule stays untouched; this narrows its runtime log filter
+ * (CONFIG_LOG_RUNTIME_FILTERING), so the state changes still reach the offline
+ * log through its event callbacks.
+ */
+static bool net_log_resolved;
+static bool net_log_quiet;
+static int16_t net_log_source_id;
+static uint32_t net_log_normal_level;
+
+static void net_log_quiet_set(bool quiet)
+{
+	if (!net_log_resolved) {
+		int id = log_source_id_get("network_manager_service");
+
+		net_log_resolved = true;
+		if (id < 0) {
+			/* Module not registered in this build. */
+			return;
+		}
+
+		net_log_source_id = (int16_t)id;
+		net_log_normal_level = log_filter_get(NULL,
+						      Z_LOG_LOCAL_DOMAIN_ID,
+						      net_log_source_id, false);
+	}
+
+	if (quiet == net_log_quiet) {
+		return;
+	}
+
+	(void)log_filter_set(NULL, Z_LOG_LOCAL_DOMAIN_ID, net_log_source_id,
+			     quiet ? LOG_LEVEL_ERR : net_log_normal_level);
+	net_log_quiet = quiet;
+}
+
 static void net_probe_logic(void)
 {
 	struct network_manager_service_status net_st;
@@ -554,6 +737,10 @@ static void net_probe_logic(void)
 	}
 
 	network_manager_service_get_status(&net_st);
+
+	/* See net_log_quiet_set(): the 1 Hz bring-up retry is only noise while
+	 * the Ethernet link is down. */
+	net_log_quiet_set(!net_st.carrier_up);
 
 	/* Never judge the remote devices before the local IPv4 stack is
 	 * usable (carrier + preferred address); while it is not ready, both
@@ -598,28 +785,26 @@ static void net_probe_logic(void)
 	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
 		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
 		netdev_probe_result(&cctv_guard, true);
-		LOG_INF_RATELIMIT("CCTV Service is ONLINE!");
+		netdev_log_state(&cctv_guard, NETDEV_LOG_ONLINE);
 	} else if (k_uptime_get() < cctv_guard.grace_until_ms) {
 		netdev_probe_result(&cctv_guard, false);
-		LOG_WRN_RATELIMIT("CCTV service is OFFLINE "
-				  "(boot grace, power-cycle disabled)");
+		netdev_log_state(&cctv_guard, NETDEV_LOG_OFFLINE_GRACE);
 	} else {
 		netdev_probe_result(&cctv_guard, false);
-		LOG_ERR_RATELIMIT("CCTV Service is OFFLINE!!!");
+		netdev_log_state(&cctv_guard, NETDEV_LOG_OFFLINE);
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
 		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
 		netdev_probe_result(&bridge_guard, true);
-		LOG_INF_RATELIMIT("BRIDGE Service is ONLINE!");
+		netdev_log_state(&bridge_guard, NETDEV_LOG_ONLINE);
 	} else if (k_uptime_get() < bridge_guard.grace_until_ms) {
 		netdev_probe_result(&bridge_guard, false);
-		LOG_WRN_RATELIMIT("BRIDGE service is OFFLINE "
-				  "(boot grace, power-cycle disabled)");
+		netdev_log_state(&bridge_guard, NETDEV_LOG_OFFLINE_GRACE);
 	} else {
 		netdev_probe_result(&bridge_guard, false);
-		LOG_ERR_RATELIMIT("BRIDGE Service is OFFLINE!!!");
+		netdev_log_state(&bridge_guard, NETDEV_LOG_OFFLINE);
 	}
 #endif
 }

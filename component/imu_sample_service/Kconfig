@@ -36,18 +36,6 @@ config IMU_SAMPLE_THREAD_PRIORITY
 	default 7
 	depends on IMU_SAMPLE_SERVICE
 
-config IMU_SAMPLE_LOG_THROTTLE_MS
-	int "Minimum interval between repeated IMU offline log lines (ms)"
-	default 10000
-	range 100 600000
-	depends on IMU_SAMPLE_SERVICE
-	help
-	  While the IMU stays offline the sample service emits at most one log
-	  line per this interval; the first failure of a streak and the recovery
-	  are always logged. Every failed poll also makes the Modbus core print
-	  "Client wait-for-RX timeout", so throttling here keeps an unpowered or
-	  miswired IMU from flooding the console.
-
 config IMU_MODBUS_IFACE_NAME
 	string "IMU Modbus interface name"
 	default "imu-modbus"

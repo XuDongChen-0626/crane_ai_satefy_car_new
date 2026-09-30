@@ -306,6 +306,24 @@ static void log_boot_events(void)
 /* ------------------------------------------------------------------ */
 
 #if defined(CONFIG_NETWORK_MANAGER_SERVICE_EVENT_CALLBACKS)
+/*
+ * network_manager_service re-notifies EVENT_ERROR on every interface bring-up
+ * retry, and while the Ethernet carrier is down that retry runs at 1 Hz
+ * (net_if_up() answers -EALREADY once the interface is administratively up but
+ * not running). Recording each notification wrote the same line to the console
+ * and to the SD log once per second.
+ *
+ * Only a change of the recorded tuple is written: the first occurrence of a
+ * condition is kept, an unchanged repetition of it is dropped. The real
+ * transitions (carrier off/on, IPv4 lost/ready) still appear in the log.
+ */
+static struct {
+	enum network_manager_service_event event;
+	enum network_manager_service_state state;
+	int error;
+	bool valid;
+} network_last_record;
+
 static void network_event_cb(enum network_manager_service_event event,
 			     const struct network_manager_service_status *st,
 			     void *user_data)
@@ -313,6 +331,18 @@ static void network_event_cb(enum network_manager_service_event event,
 	enum offline_log_level lvl = OFFLINE_LOG_LEVEL_INF;
 
 	ARG_UNUSED(user_data);
+
+	if (network_last_record.valid &&
+	    network_last_record.event == event &&
+	    network_last_record.state == st->state &&
+	    network_last_record.error == st->last_error) {
+		return;
+	}
+
+	network_last_record.event = event;
+	network_last_record.state = st->state;
+	network_last_record.error = st->last_error;
+	network_last_record.valid = true;
 
 	switch (event) {
 	case NETWORK_MANAGER_SERVICE_EVENT_CARRIER_OFF:
