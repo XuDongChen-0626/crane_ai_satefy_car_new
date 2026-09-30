@@ -3,7 +3,6 @@
  *
  *   "laser_01" -> usart6 (PC6/PC7, 115200)
  *   "laser_02" -> usart2 (PD5/PD6, 115200)
- *   "gps"      -> usart3 (PD8/PD9, 115200)
  */
 #include "uart_manage_port.h"
 
@@ -17,26 +16,26 @@
 LOG_MODULE_REGISTER(car_uart, CONFIG_LOG_DEFAULT_LEVEL);
 
 
-#if defined(__GNUC__)
-#define DMA_BUFFER __attribute__((aligned(32)))
-#else
-#define DMA_BUFFER
-#endif
+/*
+ * UART buffers.
+ *
+ * The HAL original fed these buffers from DMA (and did cache maintenance on
+ * them), which is why they used to be declared with a "DMA_BUFFER" macro. This
+ * port does not use DMA at all: uart_manage.c drives the UARTs through the
+ * Zephyr interrupt API, and the buffers live in DTCM, which is not cached.
+ * Only the 32-byte alignment of the original layout is kept - all sizes are
+ * multiples of 32, so it costs no extra RAM, and the buffers stay safe to use
+ * as a DMA / cache-maintenance target if a DMA path is ever added back.
+ */
+static uint8_t usart6_recv_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart6_send_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart6_send_fifo_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart6_process_buff[1024U] __aligned(32) __dtcm_noinit_section;
 
-static uint8_t usart6_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart6_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart6_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart6_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
-
-static uint8_t usart2_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart2_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart2_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart2_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
-
-static uint8_t usart3_recv_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart3_send_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart3_send_fifo_buff[256U] DMA_BUFFER __dtcm_noinit_section;
-static uint8_t usart3_process_buff[1024U] DMA_BUFFER __dtcm_noinit_section;
+static uint8_t usart2_recv_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart2_send_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart2_send_fifo_buff[256U] __aligned(32) __dtcm_noinit_section;
+static uint8_t usart2_process_buff[1024U] __aligned(32) __dtcm_noinit_section;
 
 static const uart_inferface_t uart_manage_table[] = {
 	{
@@ -67,21 +66,6 @@ static const uart_inferface_t uart_manage_table[] = {
 		.send_buffer_size = sizeof(usart2_send_buff),
 		.send_fifo_buffer = usart2_send_fifo_buff,
 		.send_fifo_size = sizeof(usart2_send_fifo_buff),
-		.send_callback = NULL,
-	},
-	{
-		.name = "gps",
-		.uart_dev = DEVICE_DT_GET(DT_NODELABEL(usart3)),
-		.baudrate = 115200U,
-		.recv_buffer = usart3_recv_buff,
-		.recv_buffer_size = sizeof(usart3_recv_buff),
-		.process_buffer = usart3_process_buff,
-		.process_buffer_size = sizeof(usart3_process_buff),
-		.recv_callback = NULL,
-		.send_buffer = usart3_send_buff,
-		.send_buffer_size = sizeof(usart3_send_buff),
-		.send_fifo_buffer = usart3_send_fifo_buff,
-		.send_fifo_size = sizeof(usart3_send_fifo_buff),
 		.send_callback = NULL,
 	},
 };

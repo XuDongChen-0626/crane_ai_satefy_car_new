@@ -299,9 +299,49 @@ static int sync_date_time_from_host(uint16_t cal_year, uint16_t cal_month_day,
 	return 0;
 }
 
+/*
+ * The schedule test is "now == off -> sleep" / "now == on -> wake up", and the
+ * sleep branch wins when both times are equal (the wake-up test is an else-if),
+ * so an identical pair would put the car to sleep with no automatic wake-up.
+ * Keep the stored pair distinct: when the host writes the same time into both
+ * registers, move the wake-up time one minute later (23:59 wraps to 00:00) and
+ * store it in H4.
+ *
+ * H5 == 0 is the "not configured" default (rtc_power_init() replaces it with
+ * 19:00/07:00), so that state is left alone.
+ */
+static void rtc_normalize_schedule(uint16_t off_hhmm, uint16_t *on_hhmm)
+{
+	uint8_t hour;
+	uint8_t minute;
+
+	if (on_hhmm == NULL || off_hhmm == 0U ||
+	    *on_hhmm != off_hhmm || !host_hhmm_valid(off_hhmm)) {
+		return;
+	}
+
+	hour = (uint8_t)((off_hhmm >> 8) & 0xFFU);
+	minute = (uint8_t)(off_hhmm & 0xFFU);
+	if (++minute >= 60U) {
+		minute = 0U;
+		hour = (uint8_t)((hour + 1U) % 24U);
+	}
+
+	*on_hhmm = (uint16_t)(((uint16_t)hour << 8) | minute);
+	(void)modbus_data_model_write_holding(HOLDING_REG_POWER_ON_TIME,
+					      *on_hhmm);
+	LOG_WRN("[PWR] power-on time equals power-off time, wake-up moved to "
+		"%02u:%02u", hour, minute);
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_WRN,
+				"RTC schedule: on-time was equal to off-time "
+				"(%02u:%02u), moved one minute later",
+				hour, minute);
+}
+
 static void rtc_power_init(void)
 {
 	uint16_t current_off_time = 0U;
+	uint16_t current_on_time = 0U;
 
 	LOG_INF("[PWR] System Boot");
 
@@ -351,6 +391,13 @@ static void rtc_power_init(void)
 					POWER_ON_DEFAULT >> 8,
 					POWER_ON_DEFAULT & 0xFFU);
 	}
+
+	/* Never leave an ambiguous on/off pair behind (see the helper). */
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME,
+					    &current_off_time);
+	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME,
+					     &current_on_time);
+	rtc_normalize_schedule(current_off_time, &current_on_time);
 
 	/* Publish current Beijing date/time on the input registers. */
 	rtc_update_display_regs();
@@ -406,35 +453,51 @@ static void enter_standby(void)
 	pwr_enter_standby();
 }
 
-static void rtc_power_schedule_check(void)
+/*
+ * Host calibration command: H1 = year, H2 = month<<8|day, H3 = hour<<8|minute
+ * (Beijing wall clock, seconds forced to 0). The host may write the three
+ * registers one by one; the calibration runs only when all of them left their
+ * "not written" default and the resulting date/time is valid, and it consumes
+ * them afterwards (H1 = 0, H2 = 0, H3 = 0xFFFF). H3 cannot use 0 as default
+ * because 00:00 is valid, so 0xFFFF means "unset". A partial command is
+ * abandoned after RTC_CAL_TIMEOUT_MS so a stale half-command cannot be
+ * completed much later.
+ *
+ * This deliberately runs before (and independently of) the RTC time read: an
+ * unreadable RTC must not leave a written command register unconsumed without
+ * any trace.
+ */
+static const char *cal_pending_reason(uint16_t year, uint16_t month_day,
+				      uint16_t hhmm)
 {
-	struct rtc_time tm = {0};
+	if (year == RTC_CAL_YEAR_DEFAULT ||
+	    month_day == RTC_CAL_MONTH_DAY_DEFAULT ||
+	    hhmm == RTC_CAL_HHMM_DEFAULT) {
+		return "H1/H2/H3 not all written";
+	}
+	if (!host_calendar_date_valid(year, month_day)) {
+		return "invalid H1/H2 (year 2000..2099, H2 = month<<8|day)";
+	}
+	if (!host_hhmm_valid(hhmm)) {
+		return "invalid H3 (H3 = hour<<8|minute)";
+	}
+
+	return "fields valid but the RTC write was rejected";
+}
+
+static void rtc_host_calibration_check(void)
+{
 	uint16_t reg_time = RTC_CAL_HHMM_DEFAULT;
 	uint16_t cal_year = RTC_CAL_YEAR_DEFAULT;
 	uint16_t cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
-	uint16_t off_hhmm = 0U;
-	uint16_t on_hhmm = 0U;
-	uint16_t now_hhmm;
-	uint8_t beijing_h;
-	uint8_t beijing_m;
-	bool is_standby_flag = false;
 	bool cal_complete;
-	bool cal_pending;
+	bool cal_pending = false;
 	bool cal_changed;
 	bool cal_applied = false;
-	static uint16_t last_trigger_hhmm = 0xFFFFU;
 	static uint16_t prev_cal_year = RTC_CAL_YEAR_DEFAULT;
 	static uint16_t prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
 	static uint16_t prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
 	static uint32_t cal_pending_since_ms;
-
-	if (rtc_get_time(CAR_RTC_DEV, &tm) != 0) {
-		return;
-	}
-
-	beijing_h = utc_hour_to_bj_hour((uint8_t)tm.tm_hour);
-	beijing_m = (uint8_t)tm.tm_min;
-	now_hhmm = (uint16_t)((beijing_h << 8) | beijing_m);
 
 	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_YEAR,
 					    &cal_year);
@@ -442,14 +505,6 @@ static void rtc_power_schedule_check(void)
 					    &cal_month_day);
 	(void)modbus_data_model_read_holding(HOLDING_REG_RTC_TIME, &reg_time);
 
-	/*
-	 * Full-calibration command (H1/H2/H3). The host may write the three
-	 * registers one by one; calibration executes only when every register
-	 * left its "not written" default and the resulting date/time is valid.
-	 * H3 cannot use 0 as default because 00:00 is valid, so 0xFFFF means
-	 * "unset". A partial command is abandoned after 60 s to prevent a
-	 * stale half-command from being completed much later.
-	 */
 	cal_complete =
 		cal_year != RTC_CAL_YEAR_DEFAULT &&
 		cal_month_day != RTC_CAL_MONTH_DAY_DEFAULT &&
@@ -479,6 +534,8 @@ static void rtc_power_schedule_check(void)
 			prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
 			prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
 			cal_pending_since_ms = 0U;
+			LOG_INF("[RTC] Host calibration applied, "
+				"H1..H3 consumed");
 		} else {
 			/* All fields set but rejected (e.g. before 2024):
 			 * keep pending so the host can correct them. */
@@ -499,16 +556,33 @@ static void rtc_power_schedule_check(void)
 		prev_cal_month_day = cal_month_day;
 		prev_cal_hhmm = reg_time;
 
+		if (cal_changed) {
+			/* Say which field is wrong, once per write. */
+			LOG_WRN("[RTC] Host calibration pending: H1=%u "
+				"H2=0x%04X H3=0x%04X - %s; cleared if not "
+				"completed within %u s",
+				cal_year, cal_month_day, reg_time,
+				cal_pending_reason(cal_year, cal_month_day,
+						   reg_time),
+				RTC_CAL_TIMEOUT_MS / 1000U);
+		}
+
 		if (k_uptime_get_32() - cal_pending_since_ms >=
 		    RTC_CAL_TIMEOUT_MS) {
-			LOG_WRN("[RTC] Incomplete calibration abandoned after "
-				"%u s, H1..H3 cleared",
-				RTC_CAL_TIMEOUT_MS / 1000U);
+			LOG_WRN("[RTC] Host calibration abandoned after %u s, "
+				"H1..H3 cleared (H1=%u H2=0x%04X H3=0x%04X - %s)",
+				RTC_CAL_TIMEOUT_MS / 1000U, cal_year,
+				cal_month_day, reg_time,
+				cal_pending_reason(cal_year, cal_month_day,
+						   reg_time));
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_POWER,
 				OFFLINE_LOG_LEVEL_WRN,
-				"RTC calibration abandoned (incomplete), "
-				"registers cleared");
+				"RTC calibration abandoned: H1=%u H2=0x%04X "
+				"H3=0x%04X (%s), registers cleared",
+				cal_year, cal_month_day, reg_time,
+				cal_pending_reason(cal_year, cal_month_day,
+						   reg_time));
 			(void)modbus_data_model_write_holding(
 				HOLDING_REG_RTC_YEAR,
 				RTC_CAL_YEAR_DEFAULT);
@@ -529,17 +603,43 @@ static void rtc_power_schedule_check(void)
 		prev_cal_month_day = RTC_CAL_MONTH_DAY_DEFAULT;
 		prev_cal_hhmm = RTC_CAL_HHMM_DEFAULT;
 	}
+}
 
-	if (cal_applied) {
-		/* Refresh local time after applying the calibration. */
-		if (rtc_get_time(CAR_RTC_DEV, &tm) == 0) {
-			beijing_h =
-				utc_hour_to_bj_hour((uint8_t)tm.tm_hour);
-			beijing_m = (uint8_t)tm.tm_min;
-			now_hhmm =
-				(uint16_t)((beijing_h << 8) | beijing_m);
-		}
+static void rtc_power_schedule_check(void)
+{
+	struct rtc_time tm = {0};
+	uint16_t off_hhmm = 0U;
+	uint16_t on_hhmm = 0U;
+	uint16_t now_hhmm;
+	uint8_t beijing_h;
+	uint8_t beijing_m;
+	bool is_standby_flag = false;
+	int ret;
+	static uint16_t last_trigger_hhmm = 0xFFFFU;
+
+	/* Host calibration command (H1..H3); consumed when it applies. */
+	rtc_host_calibration_check();
+
+	ret = rtc_get_time(CAR_RTC_DEV, &tm);
+	if (ret != 0) {
+		/* Logged once per boot: without a readable RTC the schedule cannot
+		 * be evaluated and the date/time input registers stay empty (the
+		 * offline log then shows [uptime ...] timestamps).
+		 *
+		 * -ENODATA means the calendar has never been initialised - a fresh
+		 * board or one without a charged backup battery - which the host
+		 * calibration below fixes. Any other code points at a driver or
+		 * hardware problem (e.g. the LSE not starting).
+		 */
+		LOG_WRN_ONCE("[RTC] rtc_get_time failed (%d): schedule check and "
+			     "time registers disabled until the RTC is "
+			     "readable again", ret);
+		return;
 	}
+
+	beijing_h = utc_hour_to_bj_hour((uint8_t)tm.tm_hour);
+	beijing_m = (uint8_t)tm.tm_min;
+	now_hhmm = (uint16_t)((beijing_h << 8) | beijing_m);
 
 	/* Publish current Beijing date/time on the input registers. */
 	rtc_update_display_regs();
@@ -548,9 +648,11 @@ static void rtc_power_schedule_check(void)
 		return;
 	}
 
-
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME, &off_hhmm);
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME, &on_hhmm);
+
+	/* The host may have stored the same time in both registers. */
+	rtc_normalize_schedule(off_hhmm, &on_hhmm);
 
 	if (now_hhmm != last_trigger_hhmm) {
 		if (now_hhmm == off_hhmm) {

@@ -280,14 +280,24 @@ static void log_boot_events(void)
 		case BOOT_SWAP_TYPE_TEST:
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_OTA, OFFLINE_LOG_LEVEL_INF,
-				"OTA test boot: new image is pending "
-				"confirmation");
+				"OTA: test image pending, it will be swapped "
+				"in on the next reboot");
 			break;
 		case BOOT_SWAP_TYPE_REVERT:
+			/*
+			 * mcuboot_swap_type() reports the action MCUboot would take
+			 * on the NEXT reboot, not what just happened. REVERT means
+			 * the running image was swapped in as a test image and has
+			 * not been confirmed yet (primary slot: image_ok unset,
+			 * copy_done set), so a rollback is armed - nothing has been
+			 * rolled back. It is the normal state between an OTA update
+			 * and "image confirm"; ota_manager_service arms its own
+			 * confirmation timer from the same state.
+			 */
 			(void)offline_log_event(
-				OFFLINE_LOG_CAT_OTA, OFFLINE_LOG_LEVEL_WRN,
-				"OTA rollback: MCUboot reverted to the "
-				"previous image");
+				OFFLINE_LOG_CAT_OTA, OFFLINE_LOG_LEVEL_INF,
+				"OTA: running an unconfirmed test image, "
+				"rollback armed for the next reboot");
 			break;
 		case BOOT_SWAP_TYPE_FAIL:
 			(void)offline_log_event(

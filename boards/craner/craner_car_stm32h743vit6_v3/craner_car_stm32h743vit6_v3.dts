@@ -302,12 +302,16 @@
 	status = "okay";
 };
 
-/* GPS pad: not used by the car module, kept enabled for the uart_manage table. */
+/*
+ * GPS pad: not used by the car module, so the uart_manage "gps" entry was
+ * removed and this node stays disabled. The pinmux/baudrate below are kept for
+ * a later re-add (enable the node and add the table entry + buffers again).
+ */
 &usart3 {
 	pinctrl-0 = <&usart3_tx_pd8 &usart3_rx_pd9>;
 	pinctrl-names = "default";
 	current-speed = <115200>;
-	status = "okay";
+	status = "disabled";
 };
 
 /* Shell / console. */
