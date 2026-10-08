@@ -76,10 +76,8 @@ static int car_modbus_store_init(void)
 static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(0U, false),  /* reboot command */
 	COIL_ROW(3U, false),  /* laser power command */
-	COIL_ROW(4U, false),  /* 4G power command */
 	COIL_ROW(5U, false),  /* bridge power command (bridge rail only on V3) */
 	COIL_ROW(6U, false),  /* allow hardware standby */
-	COIL_ROW(7U, false),  /* power save command (reserved) */
 	COIL_ROW(8U, false),  /* sleep mode command */
 	COIL_ROW(9U, false),  /* CCTV power command (V3 independent rail) */
 	COIL_ROW(10U, false),
@@ -89,8 +87,6 @@ static struct modbus_data_model_coil coil_table[] __dtcm_data_section = {
 	COIL_ROW(14U, false),
 	COIL_ROW(15U, false),
 	COIL_ROW(18U, false),  /* laser status */
-	COIL_ROW(19U, false),  /* 4G status */
-	COIL_ROW(20U, false),  /* power save status */
 	COIL_ROW(21U, false),  /* BMS charging */
 	COIL_ROW(22U, false),  /* bridge offline */
 	COIL_ROW(23U, false),  /* BMS readable */

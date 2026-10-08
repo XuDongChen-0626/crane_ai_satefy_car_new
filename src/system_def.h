@@ -107,18 +107,18 @@ extern "C" {
 /* ------------------ Coils (FC01/05/15) ----------------------------- */
 #define COIL_REG_CMD_REBOOT           0U
 #define COIL_REG_CMD_LASER_EN         3U
-#define COIL_REG_CMD_4G_EN            4U
 #define COIL_REG_CMD_BRIDGE_EN        5U
 #define COIL_REG_CMD_IS_ENTRY_STANDBY 6U
-#define COIL_REG_CMD_IS_IN_POWER_SAVE 7U
 #define COIL_REG_IS_ENTRY_SLEEP_CMD   8U
 /* CCTV has its own rail on the V3 main board (12V_CCTV / PF5_CCTV_CT). */
 #define COIL_REG_CMD_CCTV_EN          9U
+/* Coils 4 (4G power) and 7 (power save) are not used by this product and are
+ * no longer registered - the numbers are skipped on purpose so every other
+ * coil keeps its host-facing address (see docs/Modbus寄存器定义.md). */
 
 #define COIL_REG_STATUS_LASER  18U
-#define COIL_REG_STATUS_4G     19U
-#define COIL_REG_STATUS_IS_POWER_SAVE 20U
 #define COIL_REG_BMS_IS_CHARGING      21U
+/* Status coils 19 (4G) and 20 (power save) are not registered either. */
 #define COIL_REG_ERR_STATUS_BRIDGE    22U
 #define COIL_REG_BMS_IS_READABLE      23U
 #define COIL_REG_MPPT_IS_READABLE     24U
