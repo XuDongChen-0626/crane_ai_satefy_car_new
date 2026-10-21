@@ -69,3 +69,54 @@ target_link_libraries(app PRIVATE
 	offline_log_service
 	imu_sample_service
 )
+
+# ---------------------------------------------------------------------------
+# MCUboot "swap using move" with an asymmetric slot layout.
+#
+# The primary slot is one 128 KiB flash sector larger than the secondary slot
+# (0xE0000 vs 0xC0000) on purpose: that extra sector is what the move
+# algorithm needs to shift the primary image up during a swap, and it is the
+# recommended layout in MCUboot's design notes.
+#
+# Zephyr signs every image with `--slot-size <slot1 size>`, because the signed
+# image is normally uploaded into the secondary slot. Its
+# `zephyr.signed.confirmed.hex` is therefore padded up to the *slot1* size, so
+# the image trailer (magic / image_ok / copy_done) ends up at
+# slot0_start + slot1_size. MCUboot reads the primary trailer at
+# slot0_start + slot0_size - trailer_size (bootutil uses
+# flash_area_get_size() of the primary slot), so flashing that file into slot0
+# would leave the image unconfirmed with this layout.
+#
+# Generate an extra, slot0-sized confirmed image for SWD / production
+# flashing. OTA keeps using zephyr.signed.bin (slot1-sized) unchanged.
+# ---------------------------------------------------------------------------
+if(CONFIG_BOOTLOADER_MCUBOOT AND CONFIG_BUILD_OUTPUT_HEX AND IMGTOOL)
+	dt_chosen(flash_node PROPERTY "zephyr,flash")
+	dt_nodelabel(slot0_partition NODELABEL "slot0_partition" REQUIRED)
+	dt_prop(slot0_size PATH "${slot0_partition}" PROPERTY "reg" INDEX 1 REQUIRED)
+	dt_prop(write_block_size PATH "${flash_node}" PROPERTY "write-block-size")
+
+	if(NOT write_block_size)
+		set(write_block_size 4)
+	endif()
+
+	set(slot0_confirmed_hex
+		"${ZEPHYR_BINARY_DIR}/${KERNEL_NAME}.signed.confirmed.slot0.hex")
+	set(signing_key "${CONFIG_MCUBOOT_SIGNATURE_KEY_FILE}")
+	string(CONFIGURE "${signing_key}" signing_key)
+
+	add_custom_target(slot0_confirmed_hex ALL
+		COMMAND
+			${PYTHON_EXECUTABLE} ${IMGTOOL} sign
+			--version ${CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION}
+			--header-size ${CONFIG_ROM_START_OFFSET}
+			--slot-size ${slot0_size}
+			--align ${write_block_size}
+			--key "${signing_key}"
+			--pad --confirm
+			"${ZEPHYR_BINARY_DIR}/${KERNEL_NAME}.hex"
+			"${slot0_confirmed_hex}"
+		DEPENDS zephyr_final "${signing_key}"
+		COMMENT "Generating slot0 confirmed image: ${slot0_confirmed_hex}"
+		VERBATIM)
+endif()

@@ -1,6 +1,5 @@
-# Version: 1.1.0
+# Version: 1.2.0
 $toolScript = Join-Path $PSScriptRoot "tool\zephyr-dev-workflow\script\workflow.ps1"
-$projectConfig = Join-Path $PSScriptRoot "project_config.json"
 
 if (-not (Test-Path $toolScript)) {
     Write-Error "Workflow entry not found: $toolScript. Run git submodule update --init --recursive first."
@@ -17,11 +16,8 @@ foreach ($arg in $forwardArgs) {
 }
 
 if (-not $hasConfig -and $forwardArgs.Count -gt 0 -and -not ([string]$forwardArgs[0]).StartsWith("-")) {
-    if ($forwardArgs.Count -gt 1) {
-        $forwardArgs = @($forwardArgs[0], "-config", $projectConfig) + @($forwardArgs[1..($forwardArgs.Count - 1)])
-    } else {
-        $forwardArgs = @($forwardArgs[0], "-config", $projectConfig)
-    }
+    Write-Error "No -config given. This project builds two variants with separate OTA signing keys; pass -config project_config_flat_top.json or -config project_config_luffing.json."
+    exit 1
 }
 
 & $toolScript @forwardArgs

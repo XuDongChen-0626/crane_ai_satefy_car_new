@@ -10,16 +10,16 @@
     "ZephyrSdkInstallDir": "../../zephyr-sdk-1.0.1"
   },
   "Build": {
-    "BuildDir": "build/{BoardName}",
-    "ExtraConf": "config/product_{ProductId}.conf",
-    "SysbuildConf": "config/product_{ProductId}_sysbuild.conf"
+    "BuildDir": "build/{BoardName}_luffing",
+    "ExtraConf": "config/product_{ProductId}_luffing.conf",
+    "SysbuildConf": "config/product_{ProductId}_luffing_sysbuild.conf"
   },
   "Flash": {
     "FlashRunner": "stm32cubeprogrammer",
     "FlashConnection": "port=SWD",
     "FlashProgrammer": "STM32_Programmer_CLI",
     "BootloaderHexPath": "{BuildDir}/mcuboot/zephyr/zephyr.hex",
-    "AppConfirmedHexPath": "{BuildDir}/{ProjectName}/zephyr/zephyr.signed.confirmed.hex"
+    "AppConfirmedHexPath": "{BuildDir}/{ProjectName}/zephyr/zephyr.signed.confirmed.slot0.hex"
   },
   "Ota": {
     "Port": 1337,
@@ -33,4 +33,3 @@
     "OtaUpdateHexPath": "{OtaOutputDir}/app_update_signed.hex"
   }
 }
-
