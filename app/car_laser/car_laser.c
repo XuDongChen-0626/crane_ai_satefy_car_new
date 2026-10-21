@@ -57,7 +57,7 @@ static void process_single_laser(const char *uart_name,
 					(void)modbus_data_model_write_input(input_reg_add,
 									  distance);
 				} else {
-					LOG_WRN_RATELIMIT(
+					LOG_DBG_RATELIMIT(
 						"[%s] Measure Failed, write 0m",
 						uart_name);
 					(void)modbus_data_model_write_input(input_reg_add, 0);
