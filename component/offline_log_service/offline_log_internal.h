@@ -20,6 +20,9 @@ int offline_log_sd_enqueue(enum offline_log_category cat,
 			   enum offline_log_level level,
 			   const char *text);
 
+/** Return false after the SD backend has exhausted its mount attempts. */
+bool offline_log_sd_is_enabled(void);
+
 /** Flush queued records synchronously. */
 int offline_log_sd_sync(void);
 

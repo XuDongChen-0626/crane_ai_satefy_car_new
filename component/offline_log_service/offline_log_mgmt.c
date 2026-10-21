@@ -103,6 +103,10 @@ static enum mgmt_cb_return fs_access_cb(uint32_t event,
 	ARG_UNUSED(data_size);
 
 	if (event == MGMT_EVT_OP_FS_MGMT_FILE_ACCESS) {
+		if (!offline_log_sd_is_enabled()) {
+			*rc = MGMT_ERR_ENOTSUP;
+			return MGMT_CB_ERROR_RC;
+		}
 		if (acc == NULL || !path_is_allowed(acc->filename,
 						    acc->access)) {
 			if (acc != NULL) {
