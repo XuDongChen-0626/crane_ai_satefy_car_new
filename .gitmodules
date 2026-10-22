@@ -29,3 +29,7 @@
 	path = module/modbus_tcp_server
 	url = https://github.com/HKCRC/modbus_tcp_server.git
 
+[submodule "module/imu_sample_service"]
+	path = module/imu_sample_service
+	url = https://github.com/HKCRC/imu_sample_service.git
+	branch = main

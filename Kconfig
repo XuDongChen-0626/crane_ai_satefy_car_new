@@ -9,8 +9,10 @@ rsource "module/device_identity_service/Kconfig"
 rsource "module/fault_dump_service/Kconfig"
 rsource "module/modbus_data_model/Kconfig"
 rsource "module/modbus_tcp_server/Kconfig"
+rsource "module/imu_sample_service/Kconfig"
 rsource "component/offline_log_service/Kconfig"
-rsource "component/imu_sample_service/Kconfig"
+rsource "app/car_imu/Kconfig"
+rsource "app/log_manage_app/Kconfig"
 
 menu "Craner AI safety car application"
 

@@ -1,0 +1,46 @@
+menu "Car IMU bridge"
+
+config CAR_ENABLE_IMU_BRIDGE
+	bool "Bridge the shared IMU sample service to car registers"
+	default y if CAR_CRANE_TYPE_LUFFING_JIB
+	depends on IMU_SAMPLE_SERVICE
+	select WIT_IMU_MODBUS
+	help
+	  Enable the luffing-jib IMU bridge. It starts one shared IMU sample
+	  service instance and publishes roll/pitch into the Modbus input
+	  registers.
+
+if CAR_ENABLE_IMU_BRIDGE
+
+config IMU_MODBUS_IFACE_NAME
+	string "IMU Modbus interface name"
+	default "imu-modbus"
+	depends on WIT_IMU_MODBUS
+
+config IMU_MODBUS_UNIT_ID
+	int "IMU Modbus unit ID"
+	default 80
+	range 1 247
+	depends on WIT_IMU_MODBUS
+
+config IMU_MODBUS_BAUD
+	int "IMU Modbus baud rate"
+	default 9600
+	depends on WIT_IMU_MODBUS
+
+config IMU_MODBUS_RX_TIMEOUT_US
+	int "IMU Modbus RX timeout in microseconds"
+	default 100000
+	depends on WIT_IMU_MODBUS
+	help
+	  Total Modbus client timeout for one IMU request/response round trip.
+
+config IMU_SAMPLE_PERIOD_MS
+	int "IMU sample period in milliseconds"
+	default 50
+	range 20 10000
+	depends on IMU_SAMPLE_SERVICE
+
+endif
+
+endmenu

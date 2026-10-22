@@ -17,8 +17,8 @@ add_subdirectory(module/device_identity_service)
 add_subdirectory(module/fault_dump_service)
 add_subdirectory(module/modbus_data_model)
 add_subdirectory(module/modbus_tcp_server)
+add_subdirectory(module/imu_sample_service)
 add_subdirectory(component/offline_log_service)
-add_subdirectory(component/imu_sample_service)
 
 # Car product applications.
 add_subdirectory(app/car_modbus)
@@ -28,6 +28,7 @@ add_subdirectory(app/car_laser)
 add_subdirectory(app/car_supervisor)
 add_subdirectory(app/car_imu)
 add_subdirectory(app/car_health)
+add_subdirectory(app/log_manage_app)
 
 target_include_directories(app PRIVATE
 	src

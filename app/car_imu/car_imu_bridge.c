@@ -1,16 +1,10 @@
 /*
  * car_imu_bridge.c - publish IMU roll/pitch (int32 millidegree) into the
- * Modbus input register table, following the craner_cv3d_gimbal convention:
+ * Modbus input register table.
  *
- *   input[ROLL_HIGH]  = int32 roll  high 16 bits
- *   input[ROLL_LOW]   = int32 roll  low  16 bits
- *   input[PITCH_HIGH] = int32 pitch high 16 bits
- *   input[PITCH_LOW]  = int32 pitch low  16 bits
- *
- * The IMU is a monitored module of the luffing-jib trolley: every successful
- * Modbus read is reported to the system health service, which owns the
- * online/offline state, the COIL_REG_IMU_IS_READABLE flag and the offline log
- * entries ("imu" category, no line per sample).
+ * The shared IMU service owns one sampling thread. This product application
+ * supplies the WIT Modbus backend configuration, starts that instance, and
+ * bridges successful samples into the car health service and input registers.
  */
 
 #include <stdint.h>
@@ -20,11 +14,35 @@
 #include <zephyr/logging/log.h>
 
 #include "imu_sample_service.h"
+#include "wit_imu_modbus.h"
 #include "car_health.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
 
 LOG_MODULE_REGISTER(car_imu, CONFIG_LOG_DEFAULT_LEVEL);
+
+static struct imu_sample_service car_imu_service;
+static struct wit_imu_modbus_client car_imu_client = {
+	.iface = -1,
+};
+
+static const struct wit_imu_modbus_config car_imu_backend_config = {
+	.iface_name = CONFIG_IMU_MODBUS_IFACE_NAME,
+	.model = WIT_IMU_MODBUS_MODEL_STANDARD_PRECISION,
+	.unit_id = CONFIG_IMU_MODBUS_UNIT_ID,
+	.baud = CONFIG_IMU_MODBUS_BAUD,
+	.rx_timeout_us = CONFIG_IMU_MODBUS_RX_TIMEOUT_US,
+};
+
+static const struct imu_sample_service_config car_imu_config = {
+	.name = "car_imu",
+	.iface_name = CONFIG_IMU_MODBUS_IFACE_NAME,
+	.period_ms = CONFIG_IMU_SAMPLE_PERIOD_MS,
+	.start_delay_ms = 0U,
+	.backend = &wit_imu_modbus_backend,
+	.backend_client = &car_imu_client,
+	.backend_config = &car_imu_backend_config,
+};
 
 static uint16_t high16(uint32_t value)
 {
@@ -55,23 +73,19 @@ static void write_i32_input(uint16_t high_addr, uint16_t low_addr,
 	}
 }
 
-static void imu_sample_handler(const struct imu_sample *sample,
+static void imu_sample_handler(struct imu_sample_service *service, int err,
+			       const struct imu_sample_service_sample *sample,
 			       void *user_data)
 {
+	ARG_UNUSED(service);
 	ARG_UNUSED(user_data);
 
-	if (sample == NULL) {
+	if (err != 0 || sample == NULL || !sample->online) {
+		/* The health service times out the IMU and publishes the
+		 * offline sentinel once no successful sample arrives. */
 		return;
 	}
 
-	if (!sample->online) {
-		/* Nothing to publish: the health service times the IMU out
-		 * (COIL_REG_IMU_IS_READABLE = 1 in the "imu" offline log
-		 * category) once no successful sample arrives in time. */
-		return;
-	}
-
-	/* Alive report: restarts the IMU offline timer of the health service. */
 	sys_health_event_report(CAR_HEALTH_EVENT_IMU);
 
 	write_i32_input(INPUT_REG_IMU_ROLL_HIGH, INPUT_REG_IMU_ROLL_LOW,
@@ -84,9 +98,10 @@ static int car_imu_init(void)
 {
 	int ret;
 
-	ret = imu_sample_service_register_handler(imu_sample_handler, NULL);
+	ret = imu_sample_service_start(&car_imu_service, &car_imu_config,
+				       imu_sample_handler, NULL);
 	if (ret != 0) {
-		LOG_ERR("Failed to register IMU bridge handler: %d", ret);
+		LOG_ERR("Failed to start IMU sample service: %d", ret);
 		return ret;
 	}
 
