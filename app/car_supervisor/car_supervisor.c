@@ -117,7 +117,7 @@ static void car_report_main_status(uint16_t status, const char *faults)
 
 	if (status == 3U) {
 		/* Append the modules behind the error state. */
-		LOG_INF_RATELIMIT("car_main_status: %s (%s)",
+		LOG_ERR_RATELIMIT("car_main_status: %s (%s)",
 				  car_main_status_name(status), faults);
 	} else {
 		LOG_INF_RATELIMIT("car_main_status: %s",
@@ -240,7 +240,7 @@ static void process_sys_monitor_logic(void)
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_SYSTEM,
-				OFFLINE_LOG_LEVEL_WRN,
+				OFFLINE_LOG_LEVEL_ERR,
 				"system status error crane=flat-top "
 				"bms=%d mppt=%d laser1=%d laser2=%d "
 				"cctv=%d bridge=%d",
@@ -250,7 +250,7 @@ static void process_sys_monitor_logic(void)
 #else
 			(void)offline_log_event(
 				OFFLINE_LOG_CAT_SYSTEM,
-				OFFLINE_LOG_LEVEL_WRN,
+				OFFLINE_LOG_LEVEL_ERR,
 				"system status error crane=luffing-jib "
 				"laser1=%d laser2=%d cctv=%d imu=%d",
 				(int)err_laser1, (int)err_laser2,
