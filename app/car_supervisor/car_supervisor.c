@@ -20,7 +20,6 @@
 #include <zephyr/shell/shell.h>
 
 #include "board.h"
-#include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "offline_log_service.h"
@@ -894,12 +893,12 @@ void car_supervisor_start(void)
 	k_thread_create(&sys_monitor_thread_obj, sys_monitor_stack,
 			K_THREAD_STACK_SIZEOF(sys_monitor_stack),
 			sys_monitor_thread, NULL, NULL, NULL,
-			OSAL_PRIO_BELOW_NORMAL, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(4), 0, K_NO_WAIT);
 	k_thread_name_set(&sys_monitor_thread_obj, "SysMonitorTask");
 
 	k_thread_create(&power_control_thread_obj, power_control_stack,
 			K_THREAD_STACK_SIZEOF(power_control_stack),
 			power_control_thread, NULL, NULL, NULL,
-			OSAL_PRIO_ABOVE_NORMAL, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
 	k_thread_name_set(&power_control_thread_obj, "PowerCtrlTask");
 }

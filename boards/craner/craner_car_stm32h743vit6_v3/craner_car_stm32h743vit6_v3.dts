@@ -332,13 +332,19 @@
 
 /*
  * RS485 #3 (flat-top connector board): BMS + MPPT Modbus RTU master bus.
- * Direction pin PG10 is driven by the am_modbus library (bms_rs485_re).
+ * Direction pin PG10 is controlled by the Zephyr Modbus serial backend.
  */
 &uart7 {
 	pinctrl-0 = <&uart7_tx_pe8 &uart7_rx_pe7>;
 	pinctrl-names = "default";
 	current-speed = <9600>;
 	status = "okay";
+
+	bms_mppt_modbus: bms-mppt-modbus {
+		compatible = "zephyr,modbus-serial";
+		de-gpios = <&gpiog 10 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
 };
 
 /*

@@ -10,7 +10,6 @@
 #include <zephyr/kernel.h>
 
 #include "uart_manage.h"
-#include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "car_health.h"
@@ -121,6 +120,6 @@ void car_laser_start(void)
 	k_thread_create(&car_laser_thread_obj, car_laser_stack,
 			K_THREAD_STACK_SIZEOF(car_laser_stack),
 			car_laser_thread, NULL, NULL, NULL,
-			OSAL_PRIO_NORMAL, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(3), 0, K_NO_WAIT);
 	k_thread_name_set(&car_laser_thread_obj, "LaserTask");
 }

@@ -3,17 +3,17 @@
 
 #include <stdint.h>
 
-#include "Modbus.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Single Modbus RTU master on uart7, polling BMS (id 2) and MPPT (id 1). */
-void init_modbus_master(void);
-
-extern modbusHandler_t bms_mppt_master;
-extern uint16_t modbus_master_buf[128];
+/*
+ * Zephyr Modbus RTU client shared by BMS (unit 2) and MPPT (unit 1)
+ * on uart7.
+ */
+int init_modbus_master(void);
+int bms_modbus_read_holding_reg(uint16_t reg_addr, uint16_t *value);
+int mppt_modbus_read_input_reg(uint16_t reg_addr, uint16_t *value);
 
 #ifdef __cplusplus
 }

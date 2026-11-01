@@ -8,7 +8,6 @@
 #include <stdio.h>
 
 #include "board.h"
-#include "osal_zephyr.h"
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_main, CONFIG_LOG_DEFAULT_LEVEL);
 
@@ -68,7 +67,7 @@ int main(void)
 	k_thread_create(&watchdog_feed_thread_obj, watchdog_feed_stack,
 			K_THREAD_STACK_SIZEOF(watchdog_feed_stack),
 			watchdog_feed_thread, NULL, NULL, NULL,
-			OSAL_PRIO_LOW, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(6), 0, K_NO_WAIT);
 	k_thread_name_set(&watchdog_feed_thread_obj, "WdtFeed");
 #endif
 

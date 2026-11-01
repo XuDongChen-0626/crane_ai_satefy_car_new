@@ -5,7 +5,6 @@
 
 #include "system_def.h"
 #include "board.h"
-#include "osal_zephyr.h"
 
 #include "car_laser.h"
 #include "car_supervisor.h"
@@ -43,7 +42,7 @@ static void heart_led_start(void)
 	k_thread_create(&heart_led_thread_obj, heart_led_stack,
 			K_THREAD_STACK_SIZEOF(heart_led_stack),
 			heart_led_thread, NULL, NULL, NULL,
-			OSAL_PRIO_LOW, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(6), 0, K_NO_WAIT);
 	k_thread_name_set(&heart_led_thread_obj, "HeartLedTask");
 }
 
@@ -52,7 +51,10 @@ void init_app_car_task(void)
 	LOG_INF("[CAR] starting application threads");
 
 #if defined(CONFIG_CAR_ENABLE_BMS_MPPT)
-	init_modbus_master();
+	if (init_modbus_master() != 0) {
+		LOG_ERR("BMS/MPPT Modbus initialization failed; health checks "
+			"will remain offline");
+	}
 	car_bms_mppt_start();
 #endif
 

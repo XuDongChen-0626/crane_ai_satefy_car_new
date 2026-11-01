@@ -1,5 +1,5 @@
 ﻿/*
- * car_bms_mppt.c - BMS + MPPT polling thread (Modbus RTU master, uart7).
+ * car_bms_mppt.c - BMS + MPPT polling thread (Zephyr Modbus RTU client).
  * Ported from app_bms.c + app_mppt.c of the CubeMX firmware.
  */
 #include "car_bms_mppt.h"
@@ -10,8 +10,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/linker/section_tags.h>
 
-#include "Modbus.h"
-#include "osal_zephyr.h"
 #include "modbus_data_model.h"
 #include "system_def.h"
 #include "modbus_rtu_master.h"
@@ -19,55 +17,12 @@
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(car_bms_mppt, CONFIG_LOG_DEFAULT_LEVEL);
 
-
-typedef enum {
-	READ_BATT_LEVEL = 0,
-	READ_REMAIN_DISCHARGE,
-	READ_REMAIN_CHARGE,
-	READ_TOTAL_VOLTAGE,
-	READ_TOTAL_CURRENT,
-	READ_MSG_COUNT
-} BmsReadMsgIdx_t;
-
-typedef enum {
-	READ_MPPT_CHARGE_STATUS = 0,
-	READ_MPPT_MSG_COUNT
-} MpptReadMsgIdx_t;
-
 typedef enum {
 	MPPT_CHARGE_STATUS_NOT_CHARGING = 0,
 	MPPT_CHARGE_STATUS_CHARGING = 1,
 	MPPT_CHARGE_STATUS_ERROR = 2,
 	MPPT_CHARGE_STATUS_NA = 3
 } MpptChargeStatus_t;
-
-static uint16_t bms_read_results[READ_MSG_COUNT] __dtcm_noinit_section;
-static uint16_t mppt_read_results[READ_MPPT_MSG_COUNT] __dtcm_noinit_section;
-
-static modbus_t bms_read_telegrams[READ_MSG_COUNT] = {
-	[READ_BATT_LEVEL] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
-			     .u16RegAdd = REG_BATTERY_LEVEL, .u16CoilsNo = 1,
-			     .u16reg = &bms_read_results[READ_BATT_LEVEL]},
-	[READ_REMAIN_DISCHARGE] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
-				   .u16RegAdd = REG_REMAIN_DISCHARGE, .u16CoilsNo = 1,
-				   .u16reg = &bms_read_results[READ_REMAIN_DISCHARGE]},
-	[READ_REMAIN_CHARGE] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
-				.u16RegAdd = REG_REMAIN_CHARGE, .u16CoilsNo = 1,
-				.u16reg = &bms_read_results[READ_REMAIN_CHARGE]},
-	[READ_TOTAL_VOLTAGE] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
-				.u16RegAdd = REG_TOTAL_VOLTAGE, .u16CoilsNo = 1,
-				.u16reg = &bms_read_results[READ_TOTAL_VOLTAGE]},
-	[READ_TOTAL_CURRENT] = {.u8id = SLAVE_BMS_ID, .u8fct = MB_FC_READ_REGISTERS,
-				.u16RegAdd = REG_TOTAL_CURRENT, .u16CoilsNo = 1,
-				.u16reg = &bms_read_results[READ_TOTAL_CURRENT]},
-};
-
-static modbus_t mppt_read_telegrams[READ_MPPT_MSG_COUNT] = {
-	[READ_MPPT_CHARGE_STATUS] = {.u8id = SLAVE_MPPT_ID,
-				     .u8fct = MB_FC_READ_INPUT_REGISTER,
-				     .u16RegAdd = REG_MPPT_DEVICE_STATUS, .u16CoilsNo = 1,
-				     .u16reg = &mppt_read_results[READ_MPPT_CHARGE_STATUS]},
-};
 
 static uint16_t discharge_samples[BMS_SAMPLE_BUFFER_SIZE] __dtcm_noinit_section;
 static uint16_t charge_samples[BMS_SAMPLE_BUFFER_SIZE] __dtcm_noinit_section;
@@ -105,23 +60,25 @@ static void process_mppt_logic(void)
 	}
 
 	if (now - last_8s >= 8000U) {
+		uint16_t raw_status;
+		int err;
+
 		last_8s = now;
 
-		ModbusQuery(&bms_mppt_master, mppt_read_telegrams[READ_MPPT_CHARGE_STATUS]);
-		if (osal_notify_wait(osal_notify_current(),
-				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
+		err = mppt_modbus_read_input_reg(REG_MPPT_DEVICE_STATUS,
+						 &raw_status);
+		if (err == 0) {
 			MpptChargeStatus_t status;
 
 			sys_health_event_report(CAR_HEALTH_EVENT_MPPT);
 
-			status = parse_mppt_charge_status(
-				mppt_read_results[READ_MPPT_CHARGE_STATUS]);
+			status = parse_mppt_charge_status(raw_status);
 			(void)modbus_data_model_write_input(INPUT_REG_MPPT_CHARGE_STATUS,
 							  (uint16_t)status);
-	LOG_DBG_RATELIMIT("MPPT Charge Status = %d (Raw Reg: %04X)",
-			     (int)status, mppt_read_results[READ_MPPT_CHARGE_STATUS]);
+			LOG_DBG_RATELIMIT("MPPT Charge Status = %d (Raw Reg: %04X)",
+					     (int)status, raw_status);
 		} else {
-			LOG_ERR_RATELIMIT("MPPT Charge Status read fail");
+			LOG_ERR_RATELIMIT("MPPT Charge Status read fail: %d", err);
 		}
 	}
 }
@@ -144,12 +101,8 @@ static void process_bms_logic(void)
 
 		last_500ms = now;
 
-		ModbusQuery(&bms_mppt_master,
-			    bms_read_telegrams[READ_REMAIN_DISCHARGE]);
-		err1 = (int)osal_notify_wait(osal_notify_current(),
-					     MODBUS_WAIT_TIMEOUT_MS);
-		if (err1 == OP_OK_QUERY) {
-			val = bms_read_results[READ_REMAIN_DISCHARGE];
+		err1 = bms_modbus_read_holding_reg(REG_REMAIN_DISCHARGE, &val);
+		if (err1 == 0) {
 			if (val != 0xFFFFU) {
 				discharge_samples[discharge_idx % BMS_SAMPLE_VALID_COUNT] = val;
 				discharge_idx++;
@@ -162,11 +115,8 @@ static void process_bms_logic(void)
 					  err1);
 		}
 
-		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_REMAIN_CHARGE]);
-		err2 = (int)osal_notify_wait(osal_notify_current(),
-					     MODBUS_WAIT_TIMEOUT_MS);
-		if (err2 == OP_OK_QUERY) {
-			val = bms_read_results[READ_REMAIN_CHARGE];
+		err2 = bms_modbus_read_holding_reg(REG_REMAIN_CHARGE, &val);
+		if (err2 == 0) {
 			if (val != 0xFFFFU) {
 				charge_samples[charge_idx % BMS_SAMPLE_VALID_COUNT] = val;
 				charge_idx++;
@@ -183,18 +133,18 @@ static void process_bms_logic(void)
 	/* Battery level + average remaining times every 11 s. */
 	if (now - last_11s >= 11000U) {
 		uint32_t sum;
+		uint16_t batt_level;
 
 		last_11s = now;
 
-		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_BATT_LEVEL]);
-		err = (int)osal_notify_wait(osal_notify_current(),
-					    MODBUS_WAIT_TIMEOUT_MS);
-		if (err == OP_OK_QUERY) {
+		err = bms_modbus_read_holding_reg(REG_BATTERY_LEVEL,
+						  &batt_level);
+		if (err == 0) {
 			sys_health_event_report(CAR_HEALTH_EVENT_BMS);
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
-							  bms_read_results[READ_BATT_LEVEL]);
+							  batt_level);
 			LOG_DBG_RATELIMIT("BMS read success, Battery = %d",
-			     bms_read_results[READ_BATT_LEVEL]);
+					  batt_level);
 		} else {
 			LOG_ERR_RATELIMIT("BMS modbus master read failed: %d",
 					  err);
@@ -235,23 +185,26 @@ static void process_bms_logic(void)
 
 	/* Total voltage / current every 7 s. */
 	if (now - last_7s >= 7000U) {
+		uint16_t total_voltage;
+		uint16_t total_current;
+
 		last_7s = now;
 
-		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_TOTAL_VOLTAGE]);
-		if (osal_notify_wait(osal_notify_current(),
-				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
+		err = bms_modbus_read_holding_reg(REG_TOTAL_VOLTAGE,
+						  &total_voltage);
+		if (err == 0) {
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_VOLTAGE,
-							  bms_read_results[READ_TOTAL_VOLTAGE]);
+							  total_voltage);
 			LOG_DBG_RATELIMIT("BMS total voltage = %d",
-			     	bms_read_results[READ_TOTAL_VOLTAGE]);
+					  total_voltage);
 		} else {
-			LOG_ERR_RATELIMIT("BMS total voltage read fail");
+			LOG_ERR_RATELIMIT("BMS total voltage read fail: %d", err);
 		}
 
-		ModbusQuery(&bms_mppt_master, bms_read_telegrams[READ_TOTAL_CURRENT]);
-		if (osal_notify_wait(osal_notify_current(),
-				     MODBUS_WAIT_TIMEOUT_MS) == OP_OK_QUERY) {
-			int16_t val = (int16_t)bms_read_results[READ_TOTAL_CURRENT];
+		err = bms_modbus_read_holding_reg(REG_TOTAL_CURRENT,
+						  &total_current);
+		if (err == 0) {
+			int16_t val = (int16_t)total_current;
 			uint16_t abs_val = (uint16_t)abs(val);
 
 			if (val <= 0) {
@@ -266,19 +219,14 @@ static void process_bms_logic(void)
 				LOG_DBG_RATELIMIT("BMS charging, current = %d", abs_val);
 			}
 		} else {
-			LOG_ERR_RATELIMIT("BMS total current read fail");
+			LOG_ERR_RATELIMIT("BMS total current read fail: %d", err);
 		}
 	}
 }
 
 static void car_bms_mppt_thread(void *a, void *b, void *c)
 {
-	static osal_notify_t bms_notify;
-
 	(void)a; (void)b; (void)c;
-
-	osal_notify_init(&bms_notify);
-	osal_notify_register_current(&bms_notify);
 
 	for (;;) {
 		process_bms_logic();
@@ -295,6 +243,6 @@ void car_bms_mppt_start(void)
 	k_thread_create(&car_bms_mppt_thread_obj, car_bms_mppt_stack,
 			K_THREAD_STACK_SIZEOF(car_bms_mppt_stack),
 			car_bms_mppt_thread, NULL, NULL, NULL,
-			OSAL_PRIO_NORMAL, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(3), 0, K_NO_WAIT);
 	k_thread_name_set(&car_bms_mppt_thread_obj, "BmsMpptReadTask");
 }

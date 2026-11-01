@@ -24,7 +24,6 @@
 #include "pwr_stm32.h"
 #include "board.h"
 #include "car_supervisor.h"
-#include "osal_zephyr.h"
 #include "offline_log_service.h"
 #if defined(CONFIG_TIME_RTC_TRUST_STORE)
 #include "rtc_trust_store.h"
@@ -731,6 +730,6 @@ void car_rtc_start(void)
 	k_thread_create(&car_rtc_thread_obj, car_rtc_stack,
 			K_THREAD_STACK_SIZEOF(car_rtc_stack),
 			car_rtc_thread, NULL, NULL, NULL,
-			OSAL_PRIO_BELOW_NORMAL1, 0, K_NO_WAIT);
+			K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
 	k_thread_name_set(&car_rtc_thread_obj, "RtcPwrSched");
 }
