@@ -32,7 +32,6 @@ add_subdirectory(app/log_manage_app)
 
 target_include_directories(app PRIVATE
 	src
-	component/uart_manage
 	app/car_modbus
 	app/car_bms_mppt
 	app/car_rtc
@@ -46,11 +45,7 @@ target_sources(app PRIVATE
 	src/main.c
 	src/board.c
 	src/car_task.c
-	src/uart_manage_port.c
 	src/pwr_stm32.c
-	component/uart_manage/uart_manage.c
-	component/uart_manage/fifo.c
-	component/uart_manage/lwrb.c
 )
 
 target_sources_ifdef(CONFIG_CAR_ENABLE_BMS_MPPT app PRIVATE

@@ -4,7 +4,6 @@
 #include "board.h"
 
 #include "car_task.h"
-#include "uart_manage_port.h"
 #include "system_def.h"
 
 #include <errno.h>
@@ -67,6 +66,5 @@ void init_app(void)
 	LOG_INF("fw time: %s %s", __DATE__, __TIME__);
 
 	board_gpio_init();
-	init_uart_manage();
 	init_app_car_task();
 }
