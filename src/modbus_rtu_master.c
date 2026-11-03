@@ -19,7 +19,7 @@
 LOG_MODULE_REGISTER(car_modbus_master, CONFIG_LOG_DEFAULT_LEVEL);
 
 #define BMS_MPPT_MODBUS_NODE DT_NODELABEL(bms_mppt_modbus)
-#define BMS_MPPT_MODBUS_RX_TIMEOUT_US 500000U
+#define BMS_MPPT_MODBUS_RX_TIMEOUT_US 1000000U
 
 static int bms_mppt_modbus_iface = -ENODEV;
 static bool bms_mppt_modbus_ready;

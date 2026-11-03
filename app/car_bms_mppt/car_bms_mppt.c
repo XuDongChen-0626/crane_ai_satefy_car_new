@@ -230,6 +230,9 @@ static void car_bms_mppt_thread(void *a, void *b, void *c)
 
 	for (;;) {
 		process_bms_logic();
+		/* MPPT 对前序 BMS 报文后的总线恢复时间要求较长，需要添加100ms等待总线恢复，
+		不然会出现 MPPT 读取失败的情况 */
+		k_msleep(100);
 		process_mppt_logic();
 		k_msleep(100);
 	}
