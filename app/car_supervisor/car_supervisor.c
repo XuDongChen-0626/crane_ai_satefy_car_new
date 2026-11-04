@@ -12,10 +12,8 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
 
-#include <zephyr/posix/netinet/in.h>
-#include <zephyr/posix/sys/socket.h>
-#include <zephyr/posix/arpa/inet.h>
-#include <zephyr/posix/unistd.h>
+#include <zephyr/net/icmp.h>
+#include <zephyr/net/net_ip.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/shell/shell.h>
 
@@ -305,7 +303,9 @@ struct netdev_guard {
 	uint16_t fail_count;
 	uint16_t restart_count;
 	bool abnormal;
+	bool power_cycle_pending;
 	int64_t grace_until_ms;
+	int64_t power_on_at_ms;
 	int8_t log_result;   /* last logged probe result, -1 = nothing yet */
 };
 
@@ -380,26 +380,40 @@ static void netdev_reset_shared_grace(void)
 
 static void netdev_power_cycle(struct netdev_guard *g)
 {
-	LOG_WRN("%s unreachable, power cycle attempt %u",
+	LOG_ERR("%s unreachable, power cycle attempt %u",
 		g->name, (unsigned int)(g->restart_count + 1U));
 	(void)offline_log_event(OFFLINE_LOG_CAT_NETWORK,
-				OFFLINE_LOG_LEVEL_WRN,
+				OFFLINE_LOG_LEVEL_ERR,
 				"%s unreachable >%u s, power cycle attempt %u",
 				g->name, NETDEV_FAIL_BEFORE_CYCLE,
 				(unsigned int)(g->restart_count + 1U));
 
-	/* Independent rails on V3: only the failing device is cut. */
+	/* Keep the shared probe thread running while this device is off. */
 	g->set_power(false);
-	k_msleep(NETDEV_POWER_OFF_MS);
-	g->set_power(true);
+	g->power_on_at_ms = k_uptime_get() + NETDEV_POWER_OFF_MS;
+	g->power_cycle_pending = true;
+}
 
+/* Returns true while the device is still in its power-off interval. */
+static bool netdev_power_cycle_update(struct netdev_guard *g, int64_t now_ms)
+{
+	if (!g->power_cycle_pending) {
+		return false;
+	}
+	if (now_ms < g->power_on_at_ms) {
+		return true;
+	}
+
+	g->set_power(true);
+	g->power_cycle_pending = false;
 	g->restart_count++;
 	netdev_start_grace(g);
+	return false;
 }
 
 static void netdev_probe_result(struct netdev_guard *g, bool online)
 {
-	if (g == NULL || g->abnormal) {
+	if (g == NULL || g->abnormal || g->power_cycle_pending) {
 		return;
 	}
 
@@ -451,6 +465,10 @@ static void netdev_probe_result(struct netdev_guard *g, bool online)
 
 static void netdev_reset_state(struct netdev_guard *g)
 {
+	if (g->power_cycle_pending) {
+		g->set_power(true);
+		g->power_cycle_pending = false;
+	}
 	g->fail_count = 0U;
 	g->restart_count = 0U;
 	g->abnormal = false;
@@ -660,42 +678,104 @@ void car_supervisor_standby_restore(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* TCP port probe for CCTV / bridge                                    */
+/* ICMP probes for CCTV and bridge                                     */
 /* ------------------------------------------------------------------ */
-static int tcp_port_probe(const char *target_ip, uint16_t port)
+/*
+ * Health monitoring checks device reachability with ICMP rather than HTTP
+ * service readiness. This keeps a device online while its TCP service is
+ * temporarily busy or restarting.
+ */
+#define NETDEV_ICMP_TIMEOUT_MS 1000
+
+static struct net_icmp_ctx netdev_icmp_ctx;
+static struct net_sockaddr_in netdev_icmp_target;
+static K_SEM_DEFINE(netdev_icmp_reply_sem, 0, 1);
+static bool netdev_icmp_initialized;
+static uint16_t netdev_icmp_sequence;
+
+static enum net_verdict netdev_icmp_reply_handler(
+	struct net_icmp_ctx *ctx, struct net_pkt *pkt,
+	struct net_icmp_ip_hdr *ip_hdr, struct net_icmp_hdr *icmp_hdr,
+	void *user_data)
 {
-	struct sockaddr_in target_addr;
-	struct linger slinger;
-	int sock;
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(pkt);
+	ARG_UNUSED(icmp_hdr);
+	ARG_UNUSED(user_data);
+
+	if (ip_hdr == NULL || ip_hdr->family != AF_INET ||
+	    ip_hdr->ipv4 == NULL) {
+		return NET_CONTINUE;
+	}
+
+	if (!net_ipv4_addr_cmp_raw(ip_hdr->ipv4->src,
+				   netdev_icmp_target.sin_addr.s4_addr)) {
+		return NET_CONTINUE;
+	}
+
+	k_sem_give(&netdev_icmp_reply_sem);
+	return NET_OK;
+}
+
+static int netdev_icmp_init(void)
+{
 	int ret;
 
-	sock = socket(AF_INET, SOCK_STREAM, 0);
-	if (sock < 0) {
+	if (netdev_icmp_initialized) {
 		return 0;
 	}
 
-	memset(&target_addr, 0, sizeof(target_addr));
-	target_addr.sin_family = AF_INET;
-	target_addr.sin_port = htons(port);
-	if (inet_pton(AF_INET, target_ip, &target_addr.sin_addr) != 1) {
-		close(sock);
-		return 0;
+	ret = net_icmp_init_ctx(&netdev_icmp_ctx, AF_INET,
+				NET_ICMPV4_ECHO_REPLY, 0,
+				netdev_icmp_reply_handler);
+	if (ret == 0) {
+		netdev_icmp_initialized = true;
 	}
 
-	/* Blocking connect is bounded by CONFIG_NET_SOCKETS_CONNECT_TIMEOUT
-	 * (1500 ms) and returns immediately when the interface is down.
-	 */
-	ret = connect(sock, (const struct sockaddr *)&target_addr,
-		      sizeof(target_addr));
+	return ret;
+}
 
-	/* Force RST instead of FIN so the peer releases the TCP PCB at once. */
-	slinger.l_onoff = 1;
-	slinger.l_linger = 0;
-	(void)setsockopt(sock, SOL_SOCKET, SO_LINGER,
-			 &slinger, sizeof(slinger));
-	close(sock);
+static int netdev_icmp_probe(const char *target_ip)
+{
+	struct net_icmp_ping_params params = {
+		.identifier = (uint16_t)k_uptime_get_32(),
+		.sequence = ++netdev_icmp_sequence,
+		.data_size = 16U,
+	};
+	int ret;
 
-	return (ret == 0) ? 1 : 0;
+	if (target_ip == NULL) {
+		return -EINVAL;
+	}
+
+	netdev_icmp_target.sin_family = AF_INET;
+	netdev_icmp_target.sin_port = 0;
+	if (zsock_inet_pton(AF_INET, target_ip,
+			    &netdev_icmp_target.sin_addr) != 1) {
+		return -EINVAL;
+	}
+
+	ret = netdev_icmp_init();
+	if (ret != 0) {
+		return ret;
+	}
+
+	while (k_sem_take(&netdev_icmp_reply_sem, K_NO_WAIT) == 0) {
+	}
+
+	ret = net_icmp_send_echo_request(
+		&netdev_icmp_ctx, NULL,
+		(struct net_sockaddr *)&netdev_icmp_target, &params, NULL);
+	if (ret != 0) {
+		return ret;
+	}
+
+	if (k_sem_take(&netdev_icmp_reply_sem,
+		       K_MSEC(NETDEV_ICMP_TIMEOUT_MS)) != 0) {
+		return -ETIMEDOUT;
+	}
+
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -754,6 +834,14 @@ static void net_probe_logic(void)
 		return;
 	}
 
+	const int64_t now_ms = k_uptime_get();
+	const bool cctv_power_off =
+		netdev_power_cycle_update(&cctv_guard, now_ms);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	const bool bridge_power_off =
+		netdev_power_cycle_update(&bridge_guard, now_ms);
+#endif
+
 	network_manager_service_get_status(&net_st);
 
 	/* See net_log_quiet_set(): the 1 Hz bring-up retry is only noise while
@@ -800,29 +888,49 @@ static void net_probe_logic(void)
 	 * inside its own power-on grace window is reported offline when it
 	 * really is offline, but the failure is not counted and therefore never
 	 * triggers a power cycle (see netdev_probe_result()). */
-	if (tcp_port_probe(IP_ADDR_CCTV, CCTV_PORT) == 1) {
-		sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
-		netdev_probe_result(&cctv_guard, true);
-		netdev_log_state(&cctv_guard, NETDEV_LOG_ONLINE);
-	} else if (k_uptime_get() < cctv_guard.grace_until_ms) {
-		netdev_probe_result(&cctv_guard, false);
-		netdev_log_state(&cctv_guard, NETDEV_LOG_OFFLINE_GRACE);
-	} else {
-		netdev_probe_result(&cctv_guard, false);
-		netdev_log_state(&cctv_guard, NETDEV_LOG_OFFLINE);
+	if (!cctv_power_off) {
+		const int cctv_icmp_ret = netdev_icmp_probe(IP_ADDR_CCTV);
+
+		if (cctv_icmp_ret != 0) {
+			LOG_WRN_RATELIMIT("CCTV ICMP probe failed: %d",
+					  cctv_icmp_ret);
+		}
+
+		if (cctv_icmp_ret == 0) {
+			sys_health_event_report(CAR_HEALTH_EVENT_CCTV);
+			netdev_probe_result(&cctv_guard, true);
+			netdev_log_state(&cctv_guard, NETDEV_LOG_ONLINE);
+		} else if (k_uptime_get() < cctv_guard.grace_until_ms) {
+			netdev_probe_result(&cctv_guard, false);
+			netdev_log_state(&cctv_guard,
+					 NETDEV_LOG_OFFLINE_GRACE);
+		} else {
+			netdev_probe_result(&cctv_guard, false);
+			netdev_log_state(&cctv_guard, NETDEV_LOG_OFFLINE);
+		}
 	}
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	if (tcp_port_probe(IP_ADDR_BRIDGE, BRIDGE_PORT) == 1) {
-		sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
-		netdev_probe_result(&bridge_guard, true);
-		netdev_log_state(&bridge_guard, NETDEV_LOG_ONLINE);
-	} else if (k_uptime_get() < bridge_guard.grace_until_ms) {
-		netdev_probe_result(&bridge_guard, false);
-		netdev_log_state(&bridge_guard, NETDEV_LOG_OFFLINE_GRACE);
-	} else {
-		netdev_probe_result(&bridge_guard, false);
-		netdev_log_state(&bridge_guard, NETDEV_LOG_OFFLINE);
+	if (!bridge_power_off) {
+		const int bridge_icmp_ret = netdev_icmp_probe(IP_ADDR_BRIDGE);
+
+		if (bridge_icmp_ret != 0) {
+			LOG_WRN_RATELIMIT("Bridge ICMP probe failed: %d",
+					  bridge_icmp_ret);
+		}
+
+		if (bridge_icmp_ret == 0) {
+			sys_health_event_report(CAR_HEALTH_EVENT_BRIDGE);
+			netdev_probe_result(&bridge_guard, true);
+			netdev_log_state(&bridge_guard, NETDEV_LOG_ONLINE);
+		} else if (k_uptime_get() < bridge_guard.grace_until_ms) {
+			netdev_probe_result(&bridge_guard, false);
+			netdev_log_state(&bridge_guard,
+					 NETDEV_LOG_OFFLINE_GRACE);
+		} else {
+			netdev_probe_result(&bridge_guard, false);
+			netdev_log_state(&bridge_guard, NETDEV_LOG_OFFLINE);
+		}
 	}
 #endif
 }
