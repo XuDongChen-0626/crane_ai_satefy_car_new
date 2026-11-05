@@ -30,6 +30,8 @@ static uint8_t discharge_idx;
 static uint8_t discharge_count;
 static uint8_t charge_idx;
 static uint8_t charge_count;
+static bool discharge_period_valid;
+static bool charge_period_valid;
 
 static MpptChargeStatus_t parse_mppt_charge_status(uint16_t reg_3201_val)
 {
@@ -90,6 +92,7 @@ static void process_bms_logic(void)
 	static uint32_t last_11s;
 	uint32_t now = k_uptime_get_32();
 	int err1, err2, err;
+	bool bms_read_ok = false;
 
 	if (is_power_sleep_flag == 1U) {
 		return;
@@ -103,6 +106,8 @@ static void process_bms_logic(void)
 
 		err1 = bms_modbus_read_holding_reg(REG_REMAIN_DISCHARGE, &val);
 		if (err1 == 0) {
+			bms_read_ok = true;
+			discharge_period_valid = true;
 			if (val != 0xFFFFU) {
 				discharge_samples[discharge_idx % BMS_SAMPLE_VALID_COUNT] = val;
 				discharge_idx++;
@@ -117,6 +122,8 @@ static void process_bms_logic(void)
 
 		err2 = bms_modbus_read_holding_reg(REG_REMAIN_CHARGE, &val);
 		if (err2 == 0) {
+			bms_read_ok = true;
+			charge_period_valid = true;
 			if (val != 0xFFFFU) {
 				charge_samples[charge_idx % BMS_SAMPLE_VALID_COUNT] = val;
 				charge_idx++;
@@ -140,12 +147,15 @@ static void process_bms_logic(void)
 		err = bms_modbus_read_holding_reg(REG_BATTERY_LEVEL,
 						  &batt_level);
 		if (err == 0) {
-			sys_health_event_report(CAR_HEALTH_EVENT_BMS);
+			bms_read_ok = true;
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_BATTERY,
 							  batt_level);
 			LOG_DBG_RATELIMIT("BMS read success, Battery = %d",
 					  batt_level);
 		} else {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_BATTERY,
+				BMS_INPUT_OFFLINE_SENTINEL);
 			LOG_ERR_RATELIMIT("BMS modbus master read failed: %d",
 					  err);
 		}
@@ -158,13 +168,15 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
 				(uint16_t)(sum / discharge_count));
-		} else {
-			(void)modbus_data_model_write_input(INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
-							  0xFFFFU);
+		} else if (discharge_period_valid) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
+				BMS_INPUT_OFFLINE_SENTINEL);
 		}
 		memset(discharge_samples, 0, sizeof(discharge_samples));
 		discharge_idx = 0U;
 		discharge_count = 0U;
+		discharge_period_valid = false;
 
 		if (charge_count > 0U) {
 			sum = 0U;
@@ -174,13 +186,15 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_REMAIN_CHARGE_TIME,
 				(uint16_t)(sum / charge_count));
-		} else {
-			(void)modbus_data_model_write_input(INPUT_REG_BMS_REMAIN_CHARGE_TIME,
-							  0xFFFFU);
+		} else if (charge_period_valid) {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_REMAIN_CHARGE_TIME,
+				BMS_INPUT_OFFLINE_SENTINEL);
 		}
 		memset(charge_samples, 0, sizeof(charge_samples));
 		charge_idx = 0U;
 		charge_count = 0U;
+		charge_period_valid = false;
 	}
 
 	/* Total voltage / current every 7 s. */
@@ -193,11 +207,15 @@ static void process_bms_logic(void)
 		err = bms_modbus_read_holding_reg(REG_TOTAL_VOLTAGE,
 						  &total_voltage);
 		if (err == 0) {
+			bms_read_ok = true;
 			(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_VOLTAGE,
 							  total_voltage);
 			LOG_DBG_RATELIMIT("BMS total voltage = %d",
 					  total_voltage);
 		} else {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_TOTAL_VOLTAGE,
+				BMS_INPUT_OFFLINE_SENTINEL);
 			LOG_ERR_RATELIMIT("BMS total voltage read fail: %d", err);
 		}
 
@@ -207,6 +225,7 @@ static void process_bms_logic(void)
 			int16_t val = (int16_t)total_current;
 			uint16_t abs_val = (uint16_t)abs(val);
 
+			bms_read_ok = true;
 			if (val <= 0) {
 				(void)modbus_data_model_write_input(INPUT_REG_BMS_TOTAL_CURRENT,
 								  (uint16_t)(-val));
@@ -219,8 +238,17 @@ static void process_bms_logic(void)
 				LOG_DBG_RATELIMIT("BMS charging, current = %d", abs_val);
 			}
 		} else {
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_TOTAL_CURRENT,
+				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_coil(
+				COIL_REG_BMS_IS_CHARGING, 0);
 			LOG_ERR_RATELIMIT("BMS total current read fail: %d", err);
 		}
+	}
+
+	if (bms_read_ok) {
+		sys_health_event_report(CAR_HEALTH_EVENT_BMS);
 	}
 }
 

@@ -84,6 +84,20 @@ static void health_apply_module_state(uint16_t event, bool offline)
 			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_BATTERY,
 				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_REMAIN_DISCHARGE_TIME,
+				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_REMAIN_CHARGE_TIME,
+				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_TOTAL_VOLTAGE,
+				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_input(
+				INPUT_REG_BMS_TOTAL_CURRENT,
+				BMS_INPUT_OFFLINE_SENTINEL);
+			(void)modbus_data_model_write_coil(
+				COIL_REG_BMS_IS_CHARGING, 0);
 		}
 		break;
 	case CAR_HEALTH_EVENT_MPPT:
