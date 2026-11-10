@@ -16,11 +16,16 @@ LOG_MODULE_REGISTER(car_board, CONFIG_LOG_DEFAULT_LEVEL);
 void board_gpio_init(void)
 {
 	/* V3 main board: the 3V3/5V rail switches are gone, only the rails the
-	 * car module controls are left. Same boot behaviour as the old board:
-	 * all of them on, heartbeat LED active.
+	 * car module controls are left. Enable the rails used by this product;
+	 * the bridge rail exists only on the flat-top version.
 	 */
 	gpio_pin_configure_dt(&laser_en_gpio, GPIO_OUTPUT_ACTIVE);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	gpio_pin_configure_dt(&bridge_ct_gpio, GPIO_OUTPUT_ACTIVE);
+#else
+	/* The luffing-jib version has no bridge rail. */
+	gpio_pin_configure_dt(&bridge_ct_gpio, GPIO_OUTPUT_INACTIVE);
+#endif
 	gpio_pin_configure_dt(&cctv_ct_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&heartbeat_led_gpio, GPIO_OUTPUT_ACTIVE);
 

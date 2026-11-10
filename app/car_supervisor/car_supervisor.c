@@ -271,11 +271,13 @@ static void set_laser_power(bool on)
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_LASER, on ? 0U : 1U);
 }
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static void set_bridge_power(bool on)
 {
 	GPIO_WRITE(bridge_ct_gpio, on);
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, on ? 0U : 1U);
 }
+#endif
 
 static void set_cctv_power(bool on)
 {
@@ -316,6 +318,10 @@ enum netdev_log_result {
 	NETDEV_LOG_OFFLINE,
 };
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+#define BRIDGE_MANUAL_POWER_OFF_MS 30000U
+#endif
+
 static struct netdev_guard cctv_guard = {
 	.name = "CCTV",
 	.set_power = set_cctv_power,
@@ -333,6 +339,10 @@ static struct netdev_guard bridge_guard = {
 static bool netdev_grace_started;
 static bool netdev_local_ready;
 static bool netdev_health_suspended;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+static bool bridge_manual_off_active;
+static int64_t bridge_manual_restore_at_ms;
+#endif
 
 /*
  * Print the probe result once per state change. The probe itself runs every
@@ -597,22 +607,64 @@ static void power_control_logic(void)
 		set_laser_power(false);
 	}
 
-	/* Bridge rail (C5 command / C29 status): V3 has its own 12V_WQ switch. */
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	/*
+	 * Bridge rail (C5 command / C29 status): V3 has its own 12V_WQ switch.
+	 * C5=1 is a temporary power-off request because cutting the bridge also
+	 * cuts the path to the external host. Restore automatically after 30 s
+	 * and clear C5 so the command cannot keep the bridge off indefinitely.
+	 */
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_BRIDGE_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_BRIDGE, &status);
-	if (cmd == 0U && status == 1U) {
-		LOG_INF("BRIDGE Power ON");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_INF,
-					"bridge power rail on");
-		set_bridge_power(true);
-	} else if (cmd == 1U && status == 0U) {
-		LOG_INF("BRIDGE Power OFF");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"bridge power rail off");
-		set_bridge_power(false);
+
+	if (bridge_manual_off_active) {
+		const int64_t now_ms = k_uptime_get();
+		const bool host_cancelled = (cmd == 0U);
+		const bool timeout = (now_ms >= bridge_manual_restore_at_ms);
+
+		if (host_cancelled || timeout) {
+			set_bridge_power(true);
+			(void)modbus_data_model_write_coil(
+				COIL_REG_CMD_BRIDGE_EN, 0U);
+			bridge_manual_off_active = false;
+			netdev_start_grace(&cctv_guard);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+			netdev_start_grace(&bridge_guard);
+#endif
+			LOG_INF("BRIDGE Power ON (%s)",
+				host_cancelled ? "host cancellation" :
+						 "30 s timeout");
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
+				"bridge power rail restored after %s",
+				host_cancelled ? "host cancellation" :
+						 "30 s timeout");
+		}
+	} else {
+		bool bridge_auto_off = false;
+
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+		/* The auto-recovery state machine owns the rail while it cycles it. */
+		bridge_auto_off = bridge_guard.power_cycle_pending;
+#endif
+		if (!bridge_auto_off && cmd == 0U && status == 1U) {
+			LOG_INF("BRIDGE Power ON");
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_INF,
+						"bridge power rail on");
+			set_bridge_power(true);
+		} else if (!bridge_auto_off && cmd == 1U && status == 0U) {
+			LOG_WRN("BRIDGE Power OFF for 30 s");
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_WRN,
+				"bridge power rail off, automatic restore in 30 s");
+			set_bridge_power(false);
+			bridge_manual_off_active = true;
+			bridge_manual_restore_at_ms =
+				k_uptime_get() + BRIDGE_MANUAL_POWER_OFF_MS;
+		}
 	}
+#endif
 
 	/* CCTV rail (C9 command / C31 status): independent 12V_CCTV switch. */
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_CCTV_EN, &cmd);
@@ -623,6 +675,7 @@ static void power_control_logic(void)
 					OFFLINE_LOG_LEVEL_INF,
 					"cctv power rail on");
 		set_cctv_power(true);
+		netdev_start_grace(&cctv_guard);
 	} else if (cmd == 1U && status == 0U) {
 		LOG_INF("CCTV Power OFF");
 		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
@@ -645,11 +698,18 @@ static void power_control_logic(void)
 void car_supervisor_standby_prepare(void)
 {
 	LOG_INF("[PWR] standby: rails off");
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
 				"standby: laser/bridge/cctv/12v/485/eth off");
+#else
+	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
+				"standby: laser/cctv/12v/485/eth off");
+#endif
 
 	set_laser_power(false);
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	set_bridge_power(false);
+#endif
 	set_cctv_power(false);
 	GPIO_WRITE(rs485_en_gpio, 0);
 	GPIO_WRITE(eth_en_gpio, 0);
@@ -835,11 +895,35 @@ static void net_probe_logic(void)
 	}
 
 	const int64_t now_ms = k_uptime_get();
-	const bool cctv_power_off =
-		netdev_power_cycle_update(&cctv_guard, now_ms);
+	bool cctv_power_off = netdev_power_cycle_update(&cctv_guard, now_ms);
+	bool cctv_manual_off = false;
+
+	/*
+	 * C9=1 deliberately removes CCTV power. Do not probe it while the host
+	 * has requested it off; this must not suspend the bridge probe.
+	 */
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_CCTV_EN,
+					 &cctv_manual_off);
+	cctv_power_off = cctv_power_off || cctv_manual_off;
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	const bool bridge_power_off =
+	bool bridge_power_off =
 		netdev_power_cycle_update(&bridge_guard, now_ms);
+	bool bridge_power_status = false;
+
+	/*
+	 * Do not count a deliberate C5 power-off as a failed ICMP probe. The
+	 * manual 30 s restore is handled by power_control_logic().
+	 */
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_BRIDGE,
+					 &bridge_power_status);
+	bridge_power_off = bridge_power_off || (bridge_power_status == 1U);
+
+	/*
+	 * A deliberate bridge power-off also cuts the bridge-dependent network
+	 * path to CCTV. Treat both probes as suspended for those 30 seconds so
+	 * CCTV is not reported offline or power-cycled because of the bridge.
+	 */
+	cctv_power_off = cctv_power_off || bridge_manual_off_active;
 #endif
 
 	network_manager_service_get_status(&net_st);
@@ -953,8 +1037,10 @@ static void power_control_thread(void *a, void *b, void *c)
 {
 	(void)a; (void)b; (void)c;
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	/* Bridge rail on at boot (same as the old board). */
 	GPIO_WRITE(bridge_ct_gpio, 1);
+#endif
 	for (;;) {
 		power_control_logic();
 		k_msleep(1000);

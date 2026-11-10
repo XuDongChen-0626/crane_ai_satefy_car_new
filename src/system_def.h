@@ -107,6 +107,7 @@ extern "C" {
 /* ------------------ Coils (FC01/05/15) ----------------------------- */
 #define COIL_REG_CMD_REBOOT           0U
 #define COIL_REG_CMD_LASER_EN         3U
+/* Flat-top only: 1 = temporary off; restored and cleared after 30 s. */
 #define COIL_REG_CMD_BRIDGE_EN        5U
 #define COIL_REG_CMD_IS_ENTRY_STANDBY 6U
 #define COIL_REG_IS_ENTRY_SLEEP_CMD   8U
