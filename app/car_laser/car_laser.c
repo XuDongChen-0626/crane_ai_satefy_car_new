@@ -42,11 +42,11 @@ static void process_single_laser(const struct laser_config *config)
 
 	rc = laser_serial_read_frame(config->id, frame);
 	if (rc < 0) {
-		LOG_ERR_RATELIMIT("[%s] serial read failed: %d", name, rc);
+		LOG_WRN_RATELIMIT("[%s] serial read failed: %d", name, rc);
 		return;
 	}
 	if (rc == 0) {
-		LOG_ERR_RATELIMIT("[%s] No valid frame, waiting for health "
+		LOG_WRN_RATELIMIT("[%s] No valid frame, waiting for health "
 				  "offline detection",
 				  name);
 		return;
@@ -69,7 +69,8 @@ static void request_measurement(enum laser_serial_id id)
 	const int rc = laser_serial_send(id, laser_single_cmd, sizeof(laser_single_cmd));
 
 	if (rc != 0) {
-		LOG_ERR_RATELIMIT("[%s] command send failed: %d", laser_serial_name(id), rc);
+		LOG_WRN_RATELIMIT("[%s] command send failed: %d",
+				  laser_serial_name(id), rc);
 	}
 }
 

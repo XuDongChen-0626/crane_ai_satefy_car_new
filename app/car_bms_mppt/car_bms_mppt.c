@@ -80,7 +80,7 @@ static void process_mppt_logic(void)
 			LOG_DBG_RATELIMIT("MPPT Charge Status = %d (Raw Reg: %04X)",
 					     (int)status, raw_status);
 		} else {
-			LOG_ERR_RATELIMIT("MPPT Charge Status read fail: %d", err);
+			LOG_WRN_RATELIMIT("MPPT Charge Status read fail: %d", err);
 		}
 	}
 }
@@ -116,7 +116,7 @@ static void process_bms_logic(void)
 				}
 			}
 		} else {
-			LOG_ERR_RATELIMIT("READ_REMAIN_DISCHARGE read fail: %d",
+			LOG_WRN_RATELIMIT("READ_REMAIN_DISCHARGE read fail: %d",
 					  err1);
 		}
 
@@ -132,7 +132,7 @@ static void process_bms_logic(void)
 				}
 			}
 		} else {
-			LOG_ERR_RATELIMIT("BMS charge time read fail: %d",
+			LOG_WRN_RATELIMIT("BMS charge time read fail: %d",
 					  err2);
 		}
 	}
@@ -156,7 +156,7 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_BATTERY,
 				BMS_INPUT_OFFLINE_SENTINEL);
-			LOG_ERR_RATELIMIT("BMS modbus master read failed: %d",
+			LOG_WRN_RATELIMIT("BMS modbus master read failed: %d",
 					  err);
 		}
 
@@ -216,7 +216,7 @@ static void process_bms_logic(void)
 			(void)modbus_data_model_write_input(
 				INPUT_REG_BMS_TOTAL_VOLTAGE,
 				BMS_INPUT_OFFLINE_SENTINEL);
-			LOG_ERR_RATELIMIT("BMS total voltage read fail: %d", err);
+			LOG_WRN_RATELIMIT("BMS total voltage read fail: %d", err);
 		}
 
 		err = bms_modbus_read_holding_reg(REG_TOTAL_CURRENT,
@@ -243,7 +243,7 @@ static void process_bms_logic(void)
 				BMS_INPUT_OFFLINE_SENTINEL);
 			(void)modbus_data_model_write_coil(
 				COIL_REG_BMS_IS_CHARGING, 0);
-			LOG_ERR_RATELIMIT("BMS total current read fail: %d", err);
+			LOG_WRN_RATELIMIT("BMS total current read fail: %d", err);
 		}
 	}
 

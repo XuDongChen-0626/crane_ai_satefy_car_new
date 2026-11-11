@@ -16,8 +16,11 @@ struct runtime_log_filter {
 };
 
 static const struct runtime_log_filter filters[] = {
-	{"modbus", 			LOG_LEVEL_ERR},
-	{"car_supervisor", 	LOG_LEVEL_ERR},
+	{"modbus",             LOG_LEVEL_ERR},
+	{"car_supervisor",     LOG_LEVEL_ERR},
+	{"car_bms_mppt",       LOG_LEVEL_ERR},
+	{"car_laser",          LOG_LEVEL_ERR},
+	{"imu_sample_service", LOG_LEVEL_ERR},
 };
 
 static void apply_runtime_log_filter(void)

@@ -691,15 +691,32 @@ static void rtc_power_schedule_check(void)
 					off_hhmm >> 8, off_hhmm & 0xFFU);
 			}
 		} else if (now_hhmm == on_hhmm) {
-			LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");
-			(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
+			bool sleep_cmd = false;
+			bool sleep_status = false;
+
 			last_trigger_hhmm = now_hhmm;
-			(void)offline_log_event(
-				OFFLINE_LOG_CAT_POWER,
-				OFFLINE_LOG_LEVEL_INF,
-				"RTC schedule: auto power-on at %02u:%02u "
-				"(exit soft sleep)",
-				on_hhmm >> 8, on_hhmm & 0xFFU);
+
+			(void)modbus_data_model_read_coil(
+				COIL_REG_IS_ENTRY_SLEEP_CMD, &sleep_cmd);
+			(void)modbus_data_model_read_coil(
+				COIL_REG_IS_IN_SLEEP_STATUS, &sleep_status);
+
+			/*
+			 * C8 is the request and C28 is the actual state. A reset
+			 * from STANDBY, or a boot that starts between the off and
+			 * on times, has neither set and is already running.
+			 */
+			if (sleep_cmd || sleep_status) {
+				LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");
+				(void)modbus_data_model_write_coil(
+					COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
+				(void)offline_log_event(
+					OFFLINE_LOG_CAT_POWER,
+					OFFLINE_LOG_LEVEL_INF,
+					"RTC schedule: auto power-on at %02u:%02u "
+					"(exit soft sleep)",
+					on_hhmm >> 8, on_hhmm & 0xFFU);
+			}
 		}
 	}
 }
