@@ -16,16 +16,9 @@ LOG_MODULE_REGISTER(car_board, CONFIG_LOG_DEFAULT_LEVEL);
 void board_gpio_init(void)
 {
 	/* V3 main board: the 3V3/5V rail switches are gone, only the rails the
-	 * car module controls are left. Enable the rails used by this product;
-	 * the bridge rail exists only on the flat-top version.
+	 * car module controls are left. PF4/WQ power is enabled early below.
 	 */
 	gpio_pin_configure_dt(&laser_en_gpio, GPIO_OUTPUT_ACTIVE);
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	gpio_pin_configure_dt(&bridge_ct_gpio, GPIO_OUTPUT_ACTIVE);
-#else
-	/* The luffing-jib version has no bridge rail. */
-	gpio_pin_configure_dt(&bridge_ct_gpio, GPIO_OUTPUT_INACTIVE);
-#endif
 	gpio_pin_configure_dt(&cctv_ct_gpio, GPIO_OUTPUT_ACTIVE);
 	gpio_pin_configure_dt(&heartbeat_led_gpio, GPIO_OUTPUT_ACTIVE);
 
@@ -41,13 +34,15 @@ void board_gpio_init(void)
  * asserted earlier. The STM32 GPIO ports are created at PRE_KERNEL_1, which
  * makes POST_KERNEL 45 the slot between the GPIO drivers and the PHY.
  *
- * The external 12V supply (PF3_BMQ_EN, feeds IMU/BMS/MPPT/camera) and the
- * isolated RS485 supply are enabled here as well, so the field devices get the
- * longest possible power-on time before the Modbus stacks start polling.
+ * PF4_WQ_CT is the bridge supply on flat-top and the always-on Ethernet switch
+ * supply on luffing, so both variants enable it before the PHY link starts.
+ * The external 12V supply (PF3_BMQ_EN) and isolated RS485 supply are enabled
+ * here as well, so field devices get the longest possible power-on time.
  */
 static int board_early_power_init(void)
 {
 	if (!gpio_is_ready_dt(&eth_en_gpio) ||
+	    !gpio_is_ready_dt(&bridge_ct_gpio) ||
 	    !gpio_is_ready_dt(&rs485_en_gpio) ||
 	    !gpio_is_ready_dt(&ext_12v_en_gpio)) {
 		LOG_ERR("early power enable: GPIO not ready");
@@ -55,6 +50,7 @@ static int board_early_power_init(void)
 	}
 
 	(void)gpio_pin_configure_dt(&eth_en_gpio, GPIO_OUTPUT_ACTIVE);
+	(void)gpio_pin_configure_dt(&bridge_ct_gpio, GPIO_OUTPUT_ACTIVE);
 	(void)gpio_pin_configure_dt(&rs485_en_gpio, GPIO_OUTPUT_ACTIVE);
 	/* PF3_BMQ_EN is active high: drive it high to power the external 12V
 	 * devices (IMU, BMS/MPPT, camera) at boot. */

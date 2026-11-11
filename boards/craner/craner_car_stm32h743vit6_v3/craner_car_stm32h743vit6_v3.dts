@@ -24,7 +24,7 @@
  *   PF3  ext_12v_en 12V_BMQ rail: master enable of the external 12V supply
  *                   (IMU, BMS/MPPT, camera, ... - everything behind 12V_IN)
  *   PG0  laser_en   3.3V_JG laser rail
- *   PF4  bridge_ct  12V_WQ bridge rail
+ *   PF4  bridge_ct  12V_WQ: flat-top bridge; luffing always-on Ethernet switch
  *   PF5  cctv_ct    12V_CCTV camera rail
  *   PA4  rs485_en   isolated 5V_485 for the RS485 transceivers
  *   PF14 eth_en     Ethernet PHY/switch supply (must be on before phy_mii_init)

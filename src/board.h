@@ -18,6 +18,7 @@ extern "C" {
 static const struct gpio_dt_spec heartbeat_led_gpio = GPIO_SPEC_ALIAS(heartbeat_led);
 /* V3 main board: 3V3/5V rails are gone; these are the rails the car controls. */
 static const struct gpio_dt_spec laser_en_gpio = GPIO_SPEC_ALIAS(laser_en);
+/* 12V_WQ: flat-top bridge; luffing-jib always-on Ethernet switch supply. */
 static const struct gpio_dt_spec bridge_ct_gpio = GPIO_SPEC_ALIAS(bridge_ct);
 static const struct gpio_dt_spec cctv_ct_gpio = GPIO_SPEC_ALIAS(cctv_ct);
 /* Supplies that must be on before their driver/user starts (see board.c). */

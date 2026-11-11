@@ -285,6 +285,133 @@ static void set_cctv_power(bool on)
 	(void)modbus_data_model_write_coil(COIL_REG_STATUS_CCTV, on ? 0U : 1U);
 }
 
+#define LASER_RECOVERY_POWER_OFF_MS 1000U
+#define LASER_RECOVERY_RETRY_MS     5000U
+#define LASER_RECOVERY_MAX_ATTEMPTS 3U
+
+enum laser_recovery_state {
+	LASER_RECOVERY_IDLE,
+	LASER_RECOVERY_WAIT_ONLINE,
+	LASER_RECOVERY_POWERED_OFF,
+	LASER_RECOVERY_EXHAUSTED,
+};
+
+static enum laser_recovery_state laser_recovery_state;
+static uint8_t laser_recovery_attempts;
+static int64_t laser_recovery_next_action_ms;
+
+static void laser_recovery_reset(void)
+{
+	laser_recovery_state = LASER_RECOVERY_IDLE;
+	laser_recovery_attempts = 0U;
+	laser_recovery_next_action_ms = 0;
+}
+
+static void laser_recovery_begin_wait(int64_t now_ms)
+{
+	laser_recovery_state = LASER_RECOVERY_WAIT_ONLINE;
+	laser_recovery_attempts = 0U;
+	laser_recovery_next_action_ms = now_ms + LASER_RECOVERY_RETRY_MS;
+}
+
+static void process_laser_recovery(void)
+{
+	bool laser_cmd = false;
+	bool laser_power_status = false;
+	bool laser1_offline = false;
+	bool laser2_offline = false;
+	const int64_t now_ms = k_uptime_get();
+
+	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &laser_cmd);
+	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER,
+					 &laser_power_status);
+	(void)modbus_data_model_read_coil(COIL_REG_LASER_01_IS_READABLE,
+					 &laser1_offline);
+	(void)modbus_data_model_read_coil(COIL_REG_LASER_02_IS_READABLE,
+					 &laser2_offline);
+
+	/* Never fight a deliberate host power-off. */
+	if (laser_cmd == 1U) {
+		laser_recovery_reset();
+		return;
+	}
+
+	if (laser_recovery_state == LASER_RECOVERY_POWERED_OFF) {
+		if (laser_power_status == 0U) {
+			/* Power was restored outside the recovery state machine. */
+			laser_recovery_begin_wait(now_ms);
+			return;
+		}
+		if (now_ms < laser_recovery_next_action_ms) {
+			return;
+		}
+
+		set_laser_power(true);
+		laser_recovery_state = LASER_RECOVERY_WAIT_ONLINE;
+		laser_recovery_next_action_ms =
+			now_ms + LASER_RECOVERY_RETRY_MS;
+		LOG_INF("Laser rail ON after recovery attempt %u/%u",
+			laser_recovery_attempts, LASER_RECOVERY_MAX_ATTEMPTS);
+		(void)offline_log_event(
+			OFFLINE_LOG_CAT_LASER, OFFLINE_LOG_LEVEL_INF,
+			"laser rail restored after power-cycle attempt %u/%u",
+			laser_recovery_attempts, LASER_RECOVERY_MAX_ATTEMPTS);
+		return;
+	}
+
+	if (laser_power_status == 1U) {
+		laser_recovery_reset();
+		return;
+	}
+
+	if (!laser1_offline && !laser2_offline) {
+		if (laser_recovery_state != LASER_RECOVERY_IDLE &&
+		    laser_recovery_attempts != 0U) {
+			LOG_INF("Laser recovery: both modules online, counters cleared");
+			(void)offline_log_event(
+				OFFLINE_LOG_CAT_LASER, OFFLINE_LOG_LEVEL_INF,
+				"both lasers online, laser recovery counter cleared");
+		}
+		laser_recovery_reset();
+		return;
+	}
+
+	if (laser_recovery_state == LASER_RECOVERY_EXHAUSTED) {
+		return;
+	}
+	if (laser_recovery_state == LASER_RECOVERY_WAIT_ONLINE &&
+	    now_ms < laser_recovery_next_action_ms) {
+		return;
+	}
+	if (laser_recovery_attempts >= LASER_RECOVERY_MAX_ATTEMPTS) {
+		laser_recovery_state = LASER_RECOVERY_EXHAUSTED;
+		LOG_ERR("Laser recovery exhausted after %u attempts; giving up "
+			"until both modules return online",
+			laser_recovery_attempts);
+		(void)offline_log_event(
+			OFFLINE_LOG_CAT_LASER, OFFLINE_LOG_LEVEL_ERR,
+			"laser recovery exhausted after %u attempts",
+			laser_recovery_attempts);
+		return;
+	}
+
+	laser_recovery_attempts++;
+	set_laser_power(false);
+	laser_recovery_state = LASER_RECOVERY_POWERED_OFF;
+	laser_recovery_next_action_ms =
+		now_ms + LASER_RECOVERY_POWER_OFF_MS;
+	LOG_WRN("Laser offline (%s), shared rail power-cycle attempt %u/%u",
+		(laser1_offline && laser2_offline) ? "laser_01,laser_02" :
+		(laser1_offline ? "laser_01" : "laser_02"),
+		laser_recovery_attempts, LASER_RECOVERY_MAX_ATTEMPTS);
+	(void)offline_log_event(
+		OFFLINE_LOG_CAT_LASER, OFFLINE_LOG_LEVEL_WRN,
+		"laser offline (%s), shared rail power-cycle attempt %u/%u",
+		(laser1_offline && laser2_offline) ? "laser_01,laser_02" :
+		(laser1_offline ? "laser_01" : "laser_02"),
+		laser_recovery_attempts, LASER_RECOVERY_MAX_ATTEMPTS);
+}
+
 /* ------------------------------------------------------------------ */
 /* Device auto recovery: power-cycle the remote device after it has    */
 /* been unreachable for a while, instead of resetting the MCU.         */
@@ -568,6 +695,7 @@ static void power_control_logic(void)
 						"entering soft sleep, laser and "
 						"CCTV rails off");
 			set_laser_power(false);
+			laser_recovery_reset();
 			set_cctv_power(false);
 			is_power_sleep_flag = 1U;
 			(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
@@ -582,6 +710,7 @@ static void power_control_logic(void)
 					"exiting soft sleep, laser and CCTV "
 					"rails on");
 		set_laser_power(true);
+		laser_recovery_begin_wait(k_uptime_get());
 		set_cctv_power(true);
 		is_power_sleep_flag = 0U;
 		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
@@ -593,19 +722,25 @@ static void power_control_logic(void)
 	/* ---------------- individual rail commands ---------------- */
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_STATUS_LASER, &status);
-	if (cmd == 0U && status == 1U) {
+	if (cmd == 1U) {
+		if (status == 0U) {
+			LOG_INF("LASER Power OFF");
+			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
+						OFFLINE_LOG_LEVEL_WRN,
+						"laser power rail off");
+			set_laser_power(false);
+		}
+		laser_recovery_reset();
+	} else if (status == 1U &&
+		   laser_recovery_state != LASER_RECOVERY_POWERED_OFF) {
 		LOG_INF("LASER Power ON");
 		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 					OFFLINE_LOG_LEVEL_INF,
 					"laser power rail on");
 		set_laser_power(true);
-	} else if (cmd == 1U && status == 0U) {
-		LOG_INF("LASER Power OFF");
-		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-					OFFLINE_LOG_LEVEL_WRN,
-					"laser power rail off");
-		set_laser_power(false);
+		laser_recovery_begin_wait(k_uptime_get());
 	}
+	process_laser_recovery();
 
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	/*
@@ -692,8 +827,9 @@ static void power_control_logic(void)
  * standby, which the hardware accepts.
  *
  * Soft sleep (sleep coil C8) is different: it only cuts the laser and CCTV
- * rails and keeps the bridge, the RS485 devices and the external 12V supply
- * (PF3_BMQ_EN) powered so Modbus TCP stays reachable.
+ * rails and keeps the flat-top bridge / luffing Ethernet switch, the RS485
+ * devices and the external 12V supply (PF3_BMQ_EN) powered so Modbus TCP stays
+ * reachable.
  */
 void car_supervisor_standby_prepare(void)
 {
@@ -703,12 +839,14 @@ void car_supervisor_standby_prepare(void)
 				"standby: laser/bridge/cctv/12v/485/eth off");
 #else
 	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
-				"standby: laser/cctv/12v/485/eth off");
+				"standby: laser/cctv/12v/485/eth off ");
 #endif
 
 	set_laser_power(false);
+	laser_recovery_reset();
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	set_bridge_power(false);
+	GPIO_WRITE(bridge_ct_gpio, 0);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, 1U);
 #endif
 	set_cctv_power(false);
 	GPIO_WRITE(rs485_en_gpio, 0);
@@ -728,7 +866,13 @@ void car_supervisor_standby_prepare(void)
  */
 void car_supervisor_standby_restore(void)
 {
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	LOG_ERR("[PWR] standby not entered, restoring WQ/485/eth/12V rails");
+	GPIO_WRITE(bridge_ct_gpio, 1);
+	(void)modbus_data_model_write_coil(COIL_REG_STATUS_BRIDGE, 0U);
+#else
 	LOG_ERR("[PWR] standby not entered, restoring 485/eth/12V rails");
+#endif
 	GPIO_WRITE(rs485_en_gpio, 1);
 	GPIO_WRITE(eth_en_gpio, 1);
 	GPIO_WRITE(ext_12v_en_gpio, 1);
@@ -1037,10 +1181,9 @@ static void power_control_thread(void *a, void *b, void *c)
 {
 	(void)a; (void)b; (void)c;
 
-#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
-	/* Bridge rail on at boot (same as the old board). */
+	laser_recovery_begin_wait(k_uptime_get());
+	/* 12V_WQ is required by both the bridge and the Ethernet switch. */
 	GPIO_WRITE(bridge_ct_gpio, 1);
-#endif
 	for (;;) {
 		power_control_logic();
 		k_msleep(1000);
