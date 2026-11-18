@@ -687,16 +687,23 @@ static void power_control_logic(void)
 	(void)modbus_data_model_read_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, &sleep_cmd);
 	(void)modbus_data_model_read_coil(COIL_REG_IS_IN_SLEEP_STATUS, &sleep_status);
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	if (sleep_cmd == 1U) {
 		if (sleep_status == 0U) {
-			LOG_INF("Enter SLEEP Mode: laser/CCTV rails off");
+			LOG_INF("Enter SLEEP Mode: laser/CCTV/bridge rails off");
 			(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 						OFFLINE_LOG_LEVEL_INF,
-						"entering soft sleep, laser and "
-						"CCTV rails off");
+						"entering soft sleep, laser, "
+						"CCTV and bridge rails off");
+			netdev_reset_state(&cctv_guard);
+			netdev_reset_state(&bridge_guard);
 			set_laser_power(false);
 			laser_recovery_reset();
 			set_cctv_power(false);
+			set_bridge_power(false);
+			(void)modbus_data_model_write_coil(
+				COIL_REG_CMD_BRIDGE_EN, 0U);
+			bridge_manual_off_active = false;
 			is_power_sleep_flag = 1U;
 			(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 1U);
 		}
@@ -707,17 +714,30 @@ static void power_control_logic(void)
 		LOG_INF("Exit SLEEP Mode");
 		(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
 					OFFLINE_LOG_LEVEL_INF,
-					"exiting soft sleep, laser and CCTV "
+					"exiting soft sleep, laser, CCTV and bridge "
 					"rails on");
 		set_laser_power(true);
 		laser_recovery_begin_wait(k_uptime_get());
 		set_cctv_power(true);
+		(void)modbus_data_model_write_coil(COIL_REG_CMD_BRIDGE_EN, 0U);
+		set_bridge_power(true);
+		bridge_manual_off_active = false;
 		is_power_sleep_flag = 0U;
 		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
-		/* Only CCTV lost power while sleeping, so only its boot grace
-		 * has to be restarted. */
 		netdev_start_grace(&cctv_guard);
+		netdev_start_grace(&bridge_guard);
 	}
+#else
+	/*
+	 * The luffing-jib version does not implement soft sleep or STANDBY.
+	 * Ignore C8 and make sure a stale C28 cannot suspend its services.
+	 */
+	if (sleep_cmd == 1U || sleep_status == 1U) {
+		(void)modbus_data_model_write_coil(COIL_REG_IS_ENTRY_SLEEP_CMD, 0U);
+		(void)modbus_data_model_write_coil(COIL_REG_IS_IN_SLEEP_STATUS, 0U);
+	}
+	is_power_sleep_flag = 0U;
+#endif
 
 	/* ---------------- individual rail commands ---------------- */
 	(void)modbus_data_model_read_coil(COIL_REG_CMD_LASER_EN, &cmd);
@@ -826,13 +846,16 @@ static void power_control_logic(void)
  * devices are off while the MCU is powered down. The pins float during
  * standby, which the hardware accepts.
  *
- * Soft sleep (sleep coil C8) is different: it only cuts the laser and CCTV
- * rails and keeps the flat-top bridge / luffing Ethernet switch, the RS485
- * devices and the external 12V supply (PF3_BMQ_EN) powered so Modbus TCP stays
- * reachable.
+ * Soft sleep (sleep coil C8) is flat-top only: it cuts the laser, CCTV and
+ * bridge rails while the MCU keeps running. The luffing-jib version has no
+ * soft sleep or STANDBY path and keeps its Ethernet switch powered.
  */
 void car_supervisor_standby_prepare(void)
 {
+#if !defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	return;
+#endif
+
 	LOG_INF("[PWR] standby: rails off");
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	(void)offline_log_event(OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
@@ -866,6 +889,10 @@ void car_supervisor_standby_prepare(void)
  */
 void car_supervisor_standby_restore(void)
 {
+#if !defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	return;
+#endif
+
 #if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	LOG_ERR("[PWR] standby not entered, restoring WQ/485/eth/12V rails");
 	GPIO_WRITE(bridge_ct_gpio, 1);

@@ -17,6 +17,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/rtc.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/timeutil.h>
 
 #include "system_def.h"
@@ -59,6 +60,7 @@ LOG_MODULE_REGISTER(car_rtc, CONFIG_LOG_DEFAULT_LEVEL);
 #define RTC_CAL_MONTH_DAY_DEFAULT 0U
 #define RTC_CAL_HHMM_DEFAULT      0xFFFFU
 #define RTC_CAL_TIMEOUT_MS        (60U * 1000U)
+#define RTC_SYNC_OFFLINE_LOG_INTERVAL_MS (60LL * 60LL * 1000LL)
 
 /* The rtc_trust_store record is the single "RTC has been fully calibrated"
  * indicator now; the legacy BBRAM magic is gone. */
@@ -267,6 +269,9 @@ static int sync_date_time_from_host(uint16_t cal_year, uint16_t cal_month_day,
 				    uint16_t cal_hhmm)
 {
 	int64_t unix_s = 0;
+	static int64_t last_offline_log_ms;
+	static bool offline_log_recorded;
+	const int64_t now_ms = k_uptime_get();
 
 	if (!host_cal_fields_to_unix(cal_year, cal_month_day, cal_hhmm,
 				     &unix_s)) {
@@ -285,14 +290,22 @@ static int sync_date_time_from_host(uint16_t cal_year, uint16_t cal_month_day,
 		cal_year, (cal_month_day >> 8) & 0xFFU,
 		cal_month_day & 0xFFU,
 		(cal_hhmm >> 8) & 0xFFU, cal_hhmm & 0xFFU);
-	(void)offline_log_event(OFFLINE_LOG_CAT_POWER,
-				OFFLINE_LOG_LEVEL_INF,
-				"RTC date/time synced from host "
-				"%04u-%02u-%02u %02u:%02u:00 (Beijing)",
-				cal_year, (cal_month_day >> 8) & 0xFFU,
-				cal_month_day & 0xFFU,
-				(cal_hhmm >> 8) & 0xFFU,
-				cal_hhmm & 0xFFU);
+	if (!offline_log_recorded ||
+	    now_ms - last_offline_log_ms >=
+		    RTC_SYNC_OFFLINE_LOG_INTERVAL_MS) {
+		int log_ret = offline_log_event(
+			OFFLINE_LOG_CAT_POWER, OFFLINE_LOG_LEVEL_INF,
+			"RTC date/time synced from host "
+			"%04u-%02u-%02u %02u:%02u:00 (Beijing)",
+			cal_year, (cal_month_day >> 8) & 0xFFU,
+			cal_month_day & 0xFFU,
+			(cal_hhmm >> 8) & 0xFFU, cal_hhmm & 0xFFU);
+
+		if (log_ret == 0) {
+			last_offline_log_ms = now_ms;
+			offline_log_recorded = true;
+		}
+	}
 
 	rtc_refresh_time_manager_trust(unix_s);
 	return 0;
@@ -309,6 +322,7 @@ static int sync_date_time_from_host(uint16_t cal_year, uint16_t cal_month_day,
  * H5 == 0 is the "not configured" default (rtc_power_init() replaces it with
  * 19:00/07:00), so that state is left alone.
  */
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static void rtc_normalize_schedule(uint16_t off_hhmm, uint16_t *on_hhmm)
 {
 	uint8_t hour;
@@ -336,11 +350,14 @@ static void rtc_normalize_schedule(uint16_t off_hhmm, uint16_t *on_hhmm)
 				"(%02u:%02u), moved one minute later",
 				hour, minute);
 }
+#endif
 
 static void rtc_power_init(void)
 {
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	uint16_t current_off_time = 0U;
 	uint16_t current_on_time = 0U;
+#endif
 
 	LOG_INF("[PWR] System Boot");
 
@@ -371,6 +388,7 @@ static void rtc_power_init(void)
 		}
 	}
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME,
 					    &current_off_time);
 	if (current_off_time == 0U) {
@@ -397,12 +415,14 @@ static void rtc_power_init(void)
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME,
 					     &current_on_time);
 	rtc_normalize_schedule(current_off_time, &current_on_time);
+#endif
 
 	/* Publish current Beijing date/time on the input registers. */
 	rtc_update_display_regs();
 }
 
 /* local_h/local_m are Beijing time; the RTC/alarm counters are UTC. */
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static void set_alarm_b(uint8_t beijing_h, uint8_t beijing_m)
 {
 	struct rtc_time alarm = {0};
@@ -456,6 +476,7 @@ static void enter_standby(void)
 	 * powered down half-way until the next reboot. */
 	car_supervisor_standby_restore();
 }
+#endif
 
 /*
  * Host calibration command: H1 = year, H2 = month<<8|day, H3 = hour<<8|minute
@@ -612,14 +633,20 @@ static void rtc_host_calibration_check(void)
 static void rtc_power_schedule_check(void)
 {
 	struct rtc_time tm = {0};
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	uint16_t off_hhmm = 0U;
 	uint16_t on_hhmm = 0U;
+#endif
 	uint16_t now_hhmm;
 	uint8_t beijing_h;
 	uint8_t beijing_m;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	bool is_standby_flag = false;
+#endif
 	int ret;
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	static uint16_t last_trigger_hhmm = 0xFFFFU;
+#endif
 
 	/* Host calibration command (H1..H3); consumed when it applies. */
 	rtc_host_calibration_check();
@@ -652,6 +679,10 @@ static void rtc_power_schedule_check(void)
 		return;
 	}
 
+#if !defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
+	/* Luffing-jib keeps RTC time sync but has no sleep/standby schedule. */
+	return;
+#else
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_OFF_TIME, &off_hhmm);
 	(void)modbus_data_model_read_holding(HOLDING_REG_POWER_ON_TIME, &on_hhmm);
 
@@ -707,18 +738,33 @@ static void rtc_power_schedule_check(void)
 			 * on times, has neither set and is already running.
 			 */
 			if (sleep_cmd || sleep_status) {
-				LOG_INF("[PWR] Auto Trigger: Exit Soft Sleep");
-				(void)modbus_data_model_write_coil(
-					COIL_REG_IS_ENTRY_SLEEP_CMD, 0);
+				int sync_ret;
+
+				/*
+				 * Scheduled wake-up is a controlled reboot. Leave
+				 * C8/C28 set so the supervisor cannot race us and
+				 * restore the rails before the reset; both coils
+				 * return to their non-persistent zero defaults.
+				 */
+				LOG_INF("[PWR] Auto Trigger: Planned reboot from "
+					"soft sleep");
 				(void)offline_log_event(
 					OFFLINE_LOG_CAT_POWER,
 					OFFLINE_LOG_LEVEL_INF,
-					"RTC schedule: auto power-on at %02u:%02u "
-					"(exit soft sleep)",
+					"soft sleep wake: planned reboot "
+					"(scheduled power-on %02u:%02u)",
 					on_hhmm >> 8, on_hhmm & 0xFFU);
+				sync_ret = offline_log_sync();
+				if (sync_ret < 0) {
+					LOG_WRN("[PWR] Offline log sync before "
+						"planned reboot failed: %d",
+						sync_ret);
+				}
+				sys_reboot(SYS_REBOOT_COLD);
 			}
 		}
 	}
+#endif
 }
 
 static void car_rtc_thread(void *a, void *b, void *c)
@@ -727,7 +773,7 @@ static void car_rtc_thread(void *a, void *b, void *c)
 
 	(void)a; (void)b; (void)c;
 
-	/* GPS is not present in this product; only RTC scheduling remains. */
+	/* GPS is not present; keep RTC time sync and the flat-top schedule. */
 	rtc_power_init();
 
 	for (;;) {

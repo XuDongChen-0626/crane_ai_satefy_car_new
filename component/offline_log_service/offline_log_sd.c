@@ -132,6 +132,8 @@ static struct offline_log_record parked_rec;
 static bool parked_rec_valid;
 
 static K_MUTEX_DEFINE(sd_lock);
+/* Serializes one writer dequeue/write cycle with an explicit sync request. */
+static K_MUTEX_DEFINE(writer_cycle_lock);
 
 /* ------------------------------------------------------------------ */
 /* small filesystem helpers                                            */
@@ -1508,8 +1510,10 @@ static void ol_writer_fn(void *p1, void *p2, void *p3)
 		}
 		k_mutex_unlock(&sd_lock);
 
+		k_mutex_lock(&writer_cycle_lock, K_FOREVER);
 		rc = k_msgq_get(&ol_msgq, &rec, K_MSEC(1000));
 		if (rc != 0) {
+			k_mutex_unlock(&writer_cycle_lock);
 			continue;
 		}
 
@@ -1520,6 +1524,7 @@ static void ol_writer_fn(void *p1, void *p2, void *p3)
 			parked_rec = rec;
 			parked_rec_valid = true;
 			k_mutex_unlock(&sd_lock);
+			k_mutex_unlock(&writer_cycle_lock);
 			continue;
 		}
 		if (write_record_locked(&rec) != 0) {
@@ -1527,6 +1532,7 @@ static void ol_writer_fn(void *p1, void *p2, void *p3)
 			reset_disk_locked();
 		}
 		k_mutex_unlock(&sd_lock);
+		k_mutex_unlock(&writer_cycle_lock);
 	}
 }
 
@@ -1584,6 +1590,14 @@ int offline_log_sd_sync(void)
 		return -ENODEV;
 	}
 
+	/*
+	 * Wait for the writer's current dequeue/write cycle. Without this,
+	 * sync could see an empty queue while the writer has already dequeued
+	 * the last record and is waiting for sd_lock; a reboot immediately
+	 * afterwards would lose that record.
+	 */
+	k_mutex_lock(&writer_cycle_lock, K_FOREVER);
+
 	/* If a remote download currently holds the writer file closed, wait
 	 * for the transfer to finish (MCUmgr also auto-closes idle transfers)
 	 * so the queued records can be flushed to SD. */
@@ -1591,6 +1605,7 @@ int offline_log_sd_sync(void)
 		bool hold;
 
 		if (!offline_log_sd_is_enabled()) {
+			k_mutex_unlock(&writer_cycle_lock);
 			return -ENODEV;
 		}
 		k_mutex_lock(&sd_lock, K_FOREVER);
@@ -1605,18 +1620,22 @@ int offline_log_sd_sync(void)
 	k_mutex_lock(&sd_lock, K_FOREVER);
 	if (!card_mounted) {
 		k_mutex_unlock(&sd_lock);
+		k_mutex_unlock(&writer_cycle_lock);
 		return -ENODEV;
 	}
-	while (k_msgq_get(&ol_msgq, &rec, K_NO_WAIT) == 0) {
+	if (parked_rec_valid) {
+		rec = parked_rec;
+		parked_rec_valid = false;
 		rc = write_record_locked(&rec);
-		if (rc != 0) {
-			break;
-		}
+	}
+	while (rc == 0 && k_msgq_get(&ol_msgq, &rec, K_NO_WAIT) == 0) {
+		rc = write_record_locked(&rec);
 	}
 	if (file_open) {
 		(void)fs_sync(&log_file);
 	}
 	k_mutex_unlock(&sd_lock);
+	k_mutex_unlock(&writer_cycle_lock);
 	return rc;
 }
 

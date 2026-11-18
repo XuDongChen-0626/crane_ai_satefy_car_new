@@ -8,8 +8,9 @@ extern "C" {
 void car_supervisor_start(void);
 
 /*
- * Turn off every rail the car controls (laser/bridge/CCTV/485/Ethernet) just
- * before the MCU enters STM32 standby. Called from the RTC power schedule.
+ * Turn off every rail the flat-top car controls (laser/bridge/CCTV/485/
+ * Ethernet) just before the MCU enters STM32 standby. Called from the RTC
+ * power schedule. The luffing-jib version has no STANDBY path.
  */
 void car_supervisor_standby_prepare(void);
 

@@ -37,10 +37,10 @@ config CAR_CRANE_TYPE_LUFFING_JIB
 	select IMU_SAMPLE_SERVICE
 	select CAR_ENABLE_RTC_SCHEDULE
 	help
-	  Luffing-jib trolley: lasers, CCTV probing, RTC power schedule and
-	  power control are enabled; BMS/MPPT and network bridge logic is
-	  compiled out. The WIT-SINAT IMU on uart8 is present only on the
-	  luffing-jib trolley.
+	  Luffing-jib trolley: lasers, CCTV probing, RTC time sync and power
+	  control are enabled; soft sleep and STANDBY scheduling are disabled.
+	  BMS/MPPT and network bridge logic is compiled out. The WIT-SINAT IMU
+	  on uart8 is present only on the luffing-jib trolley.
 
 endchoice
 
@@ -52,10 +52,10 @@ config CAR_ENABLE_BMS_MPPT
 config CAR_ENABLE_RTC_SCHEDULE
 	bool "RTC power schedule and standby handling"
 	help
-	  Host time sync (H1..H3), the scheduled soft sleep / STM32 standby
-	  (H4/H5 + RTC alarm B) and the date/time input registers (I7..I9).
-	  Selected by both trolley variants; the trusted time base comes from
-	  TIME_MANAGER_SERVICE with the internal RTC as its source.
+	  Host time sync (H1..H3), date/time input registers (I7..I9), and,
+	  on flat-top only, the scheduled soft sleep / STM32 standby
+	  (H4/H5 + RTC alarm B). Selected by both trolley variants so both keep
+	  the trusted RTC time base from TIME_MANAGER_SERVICE.
 
 config CAR_NETDEV_BOOT_GRACE_MS
 	int "CCTV/bridge power-on boot grace in milliseconds"
