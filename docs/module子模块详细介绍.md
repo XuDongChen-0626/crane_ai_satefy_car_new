@@ -1,6 +1,6 @@
 # module/ 目录子模块详细介绍
 
-> 适用范围：craner_ai_safety_car（STM32H743VIT6，Zephyr 4.4.1）
+> 适用范围：craner_ai_safety_car（STM32H743ZIT6，Zephyr 4.4.1）
 > 生成日期：2026-09-06
 
 ## 0. 总览

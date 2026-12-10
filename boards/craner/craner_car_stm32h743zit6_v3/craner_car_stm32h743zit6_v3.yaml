@@ -1,5 +1,5 @@
-identifier: craner_car_stm32h743vit6_v3
-name: Craner AI Safety Car V3 STM32H743VIT6
+identifier: craner_car_stm32h743zit6_v3
+name: Craner AI Safety Car V3 STM32H743ZIT6
 type: mcu
 arch: arm
 ram: 1024

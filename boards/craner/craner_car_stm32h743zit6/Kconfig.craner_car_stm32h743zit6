@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_CRANER_CAR_STM32H743ZIT6
+	bool "Craner AI Safety Car STM32H743ZIT6"
+	select SOC_STM32H743XX

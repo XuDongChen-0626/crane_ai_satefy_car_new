@@ -146,4 +146,4 @@ health_led auto
 - `../src/board.c`
 - `../module/system_health_service/led_indicator_backend.c`
 - `../module/system_health_service/Kconfig`
-- `../boards/craner/craner_car_stm32h743vit6_v3/craner_car_stm32h743vit6_v3.dts`
+- `../boards/craner/craner_car_stm32h743zit6_v3/craner_car_stm32h743zit6_v3.dts`

@@ -1,49 +1,26 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * Craner AI Safety Car V3 (tower-crane trolley safety controller)
- * MCU : STM32H743VIT6 (HSE 25 MHz crystal, LSE 32.768 kHz)
- *
- * Hardware: shared main board "AI Safety_General_Board_V2" plus the
- * waterproof-box connector board (luffing or flat-top version). The main board
- * is used by several products, so only the pins the car module needs are
- * configured here; 4G/GPS/LoRa/CAN/servo/encoder/external-RTC/EEPROM/ADC
- * resources belong to the other products and are left untouched.
- *
- * Pin map taken from the V3 schematics (2026-09-10):
- *   usart2 (PD5/PD6, 115200) : laser rangefinder 2 (isolated TTL)
- *   usart3 (PD8/PD9, 115200) : not used by this product (GPS pad)
+ * Craner AI Safety Car (tower-crane trolley safety controller)
+ * MCU : STM32H743ZIT6 (HSE 25 MHz crystal, LSE 32.768 kHz)
+ * Pin map is taken from crane_ai_satefy_car.ioc:
+ *   usart2 (PD5/PD6, 115200) : laser rangefinder 2
+ *   usart3 (PD8/PD9, 115200) : GPS (NMEA, currently disabled in app)
  *   uart5  (PB6/PB5, 115200) : shell / console / printf
- *   usart6 (PC6/PC7, 115200) : laser rangefinder 1 (isolated TTL)
- *   uart7  (PE8/PE7,  9600)  : RS485 #3 - BMS + MPPT master, RE#/DE = PG10
- *   uart8  (PE1/PE0,  9600)  : RS485 #4 - WIT-SINAT IMU client, RE#/DE = PG9
- *   SDMMC1 PC8-PC12 + PD2, QSPI PB2/PB10/PD11/PD12/PE2/PD13 (unchanged)
- *   Ethernet RMII + LAN8742A, PHY reset PC0, PHY/switch supply enable PF14
- *
- * Rail / control pins (all active high on this board):
- *   PF3  ext_12v_en 12V_BMQ rail: master enable of the external 12V supply
- *                   (IMU, BMS/MPPT, camera, ... - everything behind 12V_IN)
- *   PG0  laser_en   3.3V_JG laser rail
- *   PF4  bridge_ct  12V_WQ: flat-top bridge; luffing always-on Ethernet switch
- *   PF5  cctv_ct    12V_CCTV camera rail
- *   PA4  rs485_en   isolated 5V_485 for the RS485 transceivers
- *   PF14 eth_en     Ethernet PHY/switch supply (must be on before phy_mii_init)
- *   PE3  heartbeat  tri-color status LED, first channel (high = lit)
- *
- * RS485 direction: the SN65LBC184 transceivers have nRE and DE tied together
- * and driven through an isolator from a single MCU pin, so the pin is
- * "high = transmit, low = receive" (nRE is active low, DE active high).
- * Only de-gpios is declared; Zephyr drives it high for TX and low for RX.
+ *   usart6 (PC6/PC7, 115200) : laser rangefinder 1
+ *   uart7  (PE8/PE7,  9600)  : BMS + MPPT Modbus RTU master bus
+ *   uart8  (PE1/PE0,  9600)  : reserved
+ * Ethernet RMII + LAN8742A (PC0 reset), QSPI W25Q64.
  */
 
 /dts-v1/;
 #include <st/h7/stm32h743Xi.dtsi>
-#include <st/h7/stm32h743vitx-pinctrl.dtsi>
+#include <st/h7/stm32h743zitx-pinctrl.dtsi>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 
 / {
-	model = "Craner AI Safety Car V3 STM32H743VIT6";
-	compatible = "craner,craner-car-stm32h743vit6-v3";
+	model = "Craner AI Safety Car STM32H743ZIT6";
+	compatible = "craner,craner-car-stm32h743zit6";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -58,72 +35,40 @@
 	aliases {
 		watchdog0 = &iwdg;
 		heartbeat-led = &heartbeat_led;
-		laser-en = &laser_en;
-		bridge-ct = &bridge_ct;
-		cctv-ct = &cctv_ct;
-		rs485-en = &rs485_en;
-		eth-en = &eth_en;
-		ext-12v-en = &ext_12v_en;
-		imu-rs485-re = &imu_rs485_re;
-		bms-rs485-re = &bms_rs485_re;
+		power-3v = &power_3v;
+		power-5v = &power_5v;
+		power-laser = &power_laser;
+		net-bridge-en = &net_bridge_en;
 	};
 
-	/*
-	 * GPIO outputs. eth_en / rs485_en / ext_12v_en are enabled by board.c from
-	 * an early SYS_INIT (the Ethernet PHY is probed before main() runs, and
-	 * the 12V field devices get the longest possible power-on time); the
-	 * other rails and the LED are configured in board_gpio_init(). The RS485
-	 * direction pins idle in receive mode until the Modbus stacks take them
-	 * over.
-	 */
+	/* GPIO outputs whose initial levels are set by src/board.c. */
 	gpio_outputs {
 		compatible = "gpio-leds";
 
 		heartbeat_led: heartbeat_led {
-			gpios = <&gpioe 3 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpiod 10 GPIO_ACTIVE_HIGH>;
 			label = "HEART_LED";
 		};
 
-		laser_en: laser_en {
-			gpios = <&gpiog 0 GPIO_ACTIVE_HIGH>;
-			label = "LASER_EN";
+		power_3v: power_3v {
+			gpios = <&gpioe 6 GPIO_ACTIVE_HIGH>;
+			label = "POWER_3V";
 		};
 
-		bridge_ct: bridge_ct {
-			gpios = <&gpiof 4 GPIO_ACTIVE_HIGH>;
-			label = "BRIDGE_CT";
+		power_5v: power_5v {
+			gpios = <&gpioc 13 GPIO_ACTIVE_HIGH>;
+			label = "POWER_5V";
 		};
 
-		cctv_ct: cctv_ct {
-			gpios = <&gpiof 5 GPIO_ACTIVE_HIGH>;
-			label = "CCTV_CT";
+		/* Laser power rail is low-active: RESET = on, SET = off. */
+		power_laser: power_laser {
+			gpios = <&gpioc 3 GPIO_ACTIVE_LOW>;
+			label = "POWER_LASER";
 		};
 
-		rs485_en: rs485_en {
-			gpios = <&gpioa 4 GPIO_ACTIVE_HIGH>;
-			label = "RS485_EN";
-		};
-
-		eth_en: eth_en {
-			gpios = <&gpiof 14 GPIO_ACTIVE_HIGH>;
-			label = "ETH_EN";
-		};
-
-		/* PF3_BMQ_EN on the schematic: master enable of the external 12V
-		 * supply (12V_BMQ), i.e. IMU/BMS/MPPT/camera power. */
-		ext_12v_en: ext_12v_en {
-			gpios = <&gpiof 3 GPIO_ACTIVE_HIGH>;
-			label = "EXT_12V_EN";
-		};
-
-		imu_rs485_re: imu_rs485_re {
-			gpios = <&gpiog 9 GPIO_ACTIVE_HIGH>;
-			label = "IMU_RS485_RE";
-		};
-
-		bms_rs485_re: bms_rs485_re {
-			gpios = <&gpiog 10 GPIO_ACTIVE_HIGH>;
-			label = "BMS_RS485_RE";
+		net_bridge_en: net_bridge_en {
+			gpios = <&gpiob 3 GPIO_ACTIVE_HIGH>;
+			label = "BRIDGE_EN";
 		};
 	};
 
@@ -279,9 +224,11 @@
 };
 
 /*
- * SDMMC1 (PC8-PC12 + PD2), same pinout as the other craner H743 boards.
- * There is no card-detect GPIO, so presence is detected through
- * disk_access_status() command timeout/CRC errors.
+ * SDMMC1 (PC8-PC12 + PD2), same pinout as the craner general H743 PCB.
+ * The SD card seat has no card-detect GPIO, so presence is detected through
+ * disk_access_status() command timeout/CRC errors (see sd_card_service).
+ * If the AI safety car PCB routes the SD slot differently, only this node
+ * needs to change.
  */
 &sdmmc1 {
 	pinctrl-0 = <&sdmmc1_d0_pc8 &sdmmc1_d1_pc9
@@ -294,7 +241,6 @@
 	status = "okay";
 };
 
-/* Laser rangefinder 2 (isolated TTL on the connector board). */
 &usart2 {
 	pinctrl-0 = <&usart2_tx_pd5 &usart2_rx_pd6>;
 	pinctrl-names = "default";
@@ -302,19 +248,13 @@
 	status = "okay";
 };
 
-/*
- * GPS pad: not used by the car module, so the uart_manage "gps" entry was
- * removed and this node stays disabled. The pinmux/baudrate below are kept for
- * a later re-add (enable the node and add the table entry + buffers again).
- */
 &usart3 {
 	pinctrl-0 = <&usart3_tx_pd8 &usart3_rx_pd9>;
 	pinctrl-names = "default";
 	current-speed = <115200>;
-	status = "disabled";
+	status = "okay";
 };
 
-/* Shell / console. */
 &uart5 {
 	pinctrl-0 = <&uart5_tx_pb6 &uart5_rx_pb5>;
 	pinctrl-names = "default";
@@ -322,7 +262,6 @@
 	status = "okay";
 };
 
-/* Laser rangefinder 1 (isolated TTL on the connector board). */
 &usart6 {
 	pinctrl-0 = <&usart6_tx_pc6 &usart6_rx_pc7>;
 	pinctrl-names = "default";
@@ -330,37 +269,22 @@
 	status = "okay";
 };
 
-/*
- * RS485 #3 (flat-top connector board): BMS + MPPT Modbus RTU master bus.
- * Direction pin PG10 is controlled by the Zephyr Modbus serial backend.
- */
 &uart7 {
 	pinctrl-0 = <&uart7_tx_pe8 &uart7_rx_pe7>;
 	pinctrl-names = "default";
 	current-speed = <9600>;
 	status = "okay";
-
-	bms_mppt_modbus: bms-mppt-modbus {
-		compatible = "zephyr,modbus-serial";
-		de-gpios = <&gpiog 10 GPIO_ACTIVE_HIGH>;
-		status = "okay";
-	};
 };
 
-/*
- * RS485 #4 (luffing connector board): WIT-SINAT IMU as Modbus RTU client.
- * nRE and DE of the transceiver are tied to PG9 (high = transmit), so only
- * de-gpios is declared; Zephyr keeps the pin low while waiting for a reply.
- */
 &uart8 {
 	pinctrl-0 = <&uart8_tx_pe1 &uart8_rx_pe0>;
 	pinctrl-names = "default";
 	current-speed = <9600>;
 	status = "okay";
 
+	/* WIT-SINAT IMU, Modbus RTU (same link as craner_cv3d_gimbal). */
 	imu_modbus: imu-modbus {
 		compatible = "zephyr,modbus-serial";
-		de-gpios = <&gpiog 9 GPIO_ACTIVE_HIGH>;
 		status = "okay";
 	};
 };

@@ -9,7 +9,7 @@
 
 | 旧工程（FreeRTOS + HAL + LwIP） | 本工程（Zephyr） |
 | --- | --- |
-| `crane_ai_satefy_car.ioc` / CubeMX 初始化 | `boards/craner/craner_car_stm32h743vit6/`（设备树） |
+| `crane_ai_satefy_car.ioc` / CubeMX 初始化 | `boards/craner/craner_car_stm32h743zit6_v3/`（设备树） |
 | `Core/Src/main.c` + `freertos.c` | `src/main.c` + `src/car_task.c`（线程创建） |
 | `cmsis_os.h` / FreeRTOS API | Zephyr kernel + `src/osal_zephyr.h` |
 | HAL UART + DMA 串口管理 | `component/uart_manage/`（Zephyr 中断驱动版） |
@@ -57,7 +57,7 @@ Modbus TCP 寄存器地址与旧固件保持一致（输入寄存器 0~49、保�
 
 ## 已知差异与注意事项
 
-- 时钟按 `craner_general_stm32h743vit6` 板级配置（HSE 25 MHz，PLL 240 MHz，
+- 时钟按本项目 H743 板级配置（HSE 25 MHz，PLL 240 MHz，
   LSE RTC）。旧 Cube 代码使用 HSI PLL 400 MHz；如目标 PCB 无 HSE 晶振，
   需改为 HSI 时钟树（修改板级 DTS 的 `&pll`/`&rcc`）。
 - Modbus 寄存器当前不启用掉电持久化（`modbus_data_model` store 关闭），
