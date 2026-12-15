@@ -73,10 +73,12 @@ static bool rtc_trust_is_valid(void)
 #endif
 }
 
+#if defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 static uint8_t bj_hour_to_utc_hour(uint8_t bj_hour)
 {
 	return (uint8_t)((bj_hour + 24U - BEIJING_UTC_OFFSET_HOURS) % 24U);
 }
+#endif
 
 static uint8_t utc_hour_to_bj_hour(uint8_t utc_hour)
 {
