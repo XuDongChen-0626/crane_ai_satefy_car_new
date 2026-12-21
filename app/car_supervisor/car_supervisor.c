@@ -916,7 +916,7 @@ void car_supervisor_standby_restore(void)
  * service readiness. This keeps a device online while its TCP service is
  * temporarily busy or restarting.
  */
-#define NETDEV_ICMP_TIMEOUT_MS 1000
+#define NETDEV_ICMP_TIMEOUT_MS 500
 
 static struct net_icmp_ctx netdev_icmp_ctx;
 static struct net_sockaddr_in netdev_icmp_target;
