@@ -32,8 +32,8 @@
 #include <zephyr/sys/util.h>
 
 #include "app_params.h"
+#include "car_uplink.h"
 #include "device_identity_service.h"
-#include "network_manager_service.h"
 #include "ota_http.h"
 #include "ota_manager_service.h"
 
@@ -149,6 +149,12 @@ static struct pollfd mqtt_fds[1];
 static uint8_t rx_buffer[CONFIG_APP_MQTT_RX_BUF_SIZE];
 static uint8_t tx_buffer[CONFIG_APP_MQTT_TX_BUF_SIZE];
 static bool mqtt_connected;
+static bool mqtt_subscribed;
+static bool mqtt_subscribe_done;
+static int mqtt_subscribe_result;
+static uint16_t mqtt_subscribe_message_id;
+static bool mqtt_ping_pending;
+static int64_t mqtt_ping_deadline_ms;
 static volatile bool mqtt_reconfigure_requested;
 static char reply_buffer[MQTT_MAX_PAYLOAD];
 static struct k_thread mqtt_thread;
@@ -879,6 +885,9 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 		}
 
 		mqtt_connected = true;
+		mqtt_subscribed = false;
+		mqtt_subscribe_done = false;
+		mqtt_ping_pending = false;
 		LOG_INF("MQTT connected to %s:%u (device id \"%s\")",
 			app_params_mqtt_server(), app_params_mqtt_port(),
 			app_params_device_tag());
@@ -887,6 +896,12 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 	case MQTT_EVT_DISCONNECT:
 		LOG_WRN("MQTT disconnected: %d", evt->result);
 		mqtt_connected = false;
+		mqtt_subscribed = false;
+		mqtt_ping_pending = false;
+		if (!mqtt_subscribe_done) {
+			mqtt_subscribe_result = -ECONNRESET;
+			mqtt_subscribe_done = true;
+		}
 		break;
 
 	case MQTT_EVT_PUBLISH: {
@@ -940,11 +955,40 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 	}
 
 	case MQTT_EVT_SUBACK:
-		LOG_INF("MQTT subscribed to %s", ota_command_topic);
+		if (evt->param.suback.message_id != mqtt_subscribe_message_id) {
+			break;
+		}
+
+		mqtt_subscribe_result = -EIO;
+		if (evt->result == 0 &&
+		    evt->param.suback.return_codes.data != NULL &&
+		    evt->param.suback.return_codes.len > 0U) {
+			const uint8_t granted =
+				evt->param.suback.return_codes.data[0];
+
+			if (granted <= MQTT_SUBACK_SUCCESS_QoS_2) {
+				mqtt_subscribe_result = 0;
+			}
+		}
+		mqtt_subscribe_done = true;
+		if (mqtt_subscribe_result == 0) {
+			mqtt_subscribed = true;
+			LOG_INF("MQTT subscribed to %s", ota_command_topic);
+		} else {
+			LOG_ERR("MQTT SUBACK rejected: result=%d code=0x%02x",
+				evt->result,
+				(evt->param.suback.return_codes.len > 0U &&
+				 evt->param.suback.return_codes.data != NULL) ?
+					evt->param.suback.return_codes.data[0] :
+					0U);
+		}
+		break;
+
+	case MQTT_EVT_PINGRESP:
+		mqtt_ping_pending = false;
 		break;
 
 	case MQTT_EVT_PUBACK:
-	case MQTT_EVT_PINGRESP:
 	case MQTT_EVT_UNSUBACK:
 		break;
 
@@ -993,6 +1037,12 @@ static void mqtt_client_configure(void)
 {
 	mqtt_client_init(&client);
 
+	mqtt_connected = false;
+	mqtt_subscribed = false;
+	mqtt_subscribe_done = false;
+	mqtt_subscribe_result = -EIO;
+	mqtt_ping_pending = false;
+
 	client.broker = &broker;
 	client.evt_cb = mqtt_event_handler;
 	client.client_id.utf8 = (uint8_t *)mqtt_client_id();
@@ -1037,9 +1087,17 @@ static int mqtt_wait_connack(void)
 
 	while (k_uptime_get() < deadline) {
 		int left = (int)(deadline - k_uptime_get());
-		int ret = poll(mqtt_fds, 1, left > 0 ? left : 0);
+		int ret;
 
-		if (ret <= 0) {
+		if (!car_uplink_is_host_ready()) {
+			return -ENETDOWN;
+		}
+
+		ret = poll(mqtt_fds, 1, MIN(300, left > 0 ? left : 0));
+		if (ret < 0) {
+			return -errno;
+		}
+		if (ret == 0) {
 			continue;
 		}
 
@@ -1057,6 +1115,8 @@ static int mqtt_wait_connack(void)
 
 static int mqtt_subscribe_ota_topic(void)
 {
+	const uint16_t message_id =
+		(uint16_t)(sys_rand16_get() | 1U);
 	struct mqtt_topic topic = {
 		.topic = {
 			.utf8 = (uint8_t *)ota_command_topic,
@@ -1067,41 +1127,142 @@ static int mqtt_subscribe_ota_topic(void)
 	const struct mqtt_subscription_list sub_list = {
 		.list = &topic,
 		.list_count = 1U,
-		.message_id = sys_rand16_get(),
+		.message_id = message_id,
 	};
+
+	mqtt_subscribe_done = false;
+	mqtt_subscribe_result = -EIO;
+	mqtt_subscribe_message_id = message_id;
+	mqtt_subscribed = false;
 
 	return mqtt_subscribe(&client, &sub_list);
 }
 
+static int mqtt_wait_suback(void)
+{
+	int64_t deadline = k_uptime_get() + CONFIG_APP_MQTT_CONNECT_TIMEOUT_MS;
+
+	while (k_uptime_get() < deadline) {
+		int left = (int)(deadline - k_uptime_get());
+		int ret;
+
+		if (!car_uplink_is_host_ready()) {
+			return -ENETDOWN;
+		}
+
+		ret = poll(mqtt_fds, 1, MIN(300, left > 0 ? left : 0));
+		if (ret < 0) {
+			return -errno;
+		}
+		if (ret == 0) {
+			continue;
+		}
+
+		ret = mqtt_input(&client);
+		if (ret != 0) {
+			return ret;
+		}
+		if (mqtt_subscribe_done) {
+			return (mqtt_subscribe_result == 0) ?
+				0 : -EIO;
+		}
+	}
+
+	return -ETIMEDOUT;
+}
+
+static void mqtt_abort_session(void)
+{
+	(void)mqtt_abort(&client);
+	mqtt_connected = false;
+	mqtt_subscribed = false;
+	mqtt_subscribe_done = false;
+	mqtt_ping_pending = false;
+}
+
+static void mqtt_wait_for_host(void)
+{
+	bool logged = false;
+
+	while (!car_uplink_is_host_ready()) {
+		if (!logged) {
+			LOG_WRN("MQTT paused: uplink %s",
+				car_uplink_state_name(
+					car_uplink_get_state()));
+			logged = true;
+		}
+		(void)app_params_sync_saved();
+		k_sleep(K_MSEC(250));
+	}
+
+	if (logged) {
+		LOG_INF("MQTT uplink ready, resuming connection");
+	}
+}
+
+static bool mqtt_wait_backoff_ms(const uint32_t delay_ms)
+{
+	const int64_t deadline_ms = k_uptime_get() + delay_ms;
+
+	while (k_uptime_get() < deadline_ms) {
+		int64_t left_ms;
+		int sleep_ms;
+
+		if (!car_uplink_is_host_ready()) {
+			return false;
+		}
+		(void)app_params_sync_saved();
+		left_ms = deadline_ms - k_uptime_get();
+		sleep_ms = (int)MIN((int64_t)250,
+				    MAX((int64_t)1, left_ms));
+		k_sleep(K_MSEC(sleep_ms));
+	}
+
+	return car_uplink_is_host_ready();
+}
+
+static uint32_t mqtt_backoff_next(uint32_t delay_ms)
+{
+	if (delay_ms >= (CONFIG_APP_MQTT_RECONNECT_MAX_DELAY_MS / 2U)) {
+		return CONFIG_APP_MQTT_RECONNECT_MAX_DELAY_MS;
+	}
+
+	return MIN(delay_ms * 2U,
+		   (uint32_t)CONFIG_APP_MQTT_RECONNECT_MAX_DELAY_MS);
+}
+
 static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 {
+	uint32_t reconnect_delay_ms =
+		CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+
 	ARG_UNUSED(p1);
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 
 	while (true) {
 		int err;
+		int session_err = 0;
 
 		(void)app_params_sync_saved();
 
-		err = network_manager_service_is_ready() ? 0 : -ENETDOWN;
-		if (err != 0) {
-			k_sleep(K_MSEC(1000));
+		if (!car_uplink_is_host_ready()) {
+			reconnect_delay_ms =
+				CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+			mqtt_wait_for_host();
 			continue;
 		}
 
 		err = mqtt_build_identity();
 		if (err != 0) {
 			LOG_ERR("Cannot build the MQTT OTA identity: %d", err);
-			k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
-			continue;
+			goto retry_backoff;
 		}
 
 		err = mqtt_broker_resolve();
 		if (err != 0) {
 			LOG_WRN_RATELIMIT("Cannot resolve MQTT broker: %d", err);
-			k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
-			continue;
+			goto retry_backoff;
 		}
 
 		mqtt_client_configure();
@@ -1109,8 +1270,7 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 		err = mqtt_connect(&client);
 		if (err != 0) {
 			LOG_WRN_RATELIMIT("MQTT connect failed: %d", err);
-			k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
-			continue;
+			goto retry_backoff;
 		}
 
 		mqtt_prepare_fds();
@@ -1118,27 +1278,49 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 		err = mqtt_wait_connack();
 		if (err != 0) {
 			LOG_WRN_RATELIMIT("MQTT handshake failed: %d", err);
-			mqtt_abort(&client);
-			mqtt_connected = false;
-			k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
-			continue;
+			mqtt_abort_session();
+			if (err == -ENETDOWN) {
+				reconnect_delay_ms =
+					CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+				continue;
+			}
+			goto retry_backoff;
 		}
 
 		err = mqtt_subscribe_ota_topic();
 		if (err != 0) {
 			LOG_ERR("MQTT OTA subscribe failed: %d", err);
-			mqtt_abort(&client);
-			mqtt_connected = false;
-			k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
-			continue;
+			mqtt_abort_session();
+			goto retry_backoff;
 		}
 
+		err = mqtt_wait_suback();
+		if (err != 0) {
+			LOG_WRN_RATELIMIT("MQTT OTA SUBACK failed: %d", err);
+			mqtt_abort_session();
+			if (err == -ENETDOWN) {
+				reconnect_delay_ms =
+					CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+				continue;
+			}
+			goto retry_backoff;
+		}
+
+		reconnect_delay_ms =
+			CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
 		mqtt_publish_ota_boot_notice();
 		mqtt_drain_ota_results();
 
 		while (mqtt_connected) {
 			int ret;
-			int64_t keepalive_left = mqtt_keepalive_time_left(&client);
+			int64_t now_ms;
+			int64_t keepalive_left;
+			int poll_timeout_ms = 500;
+
+			if (!car_uplink_is_host_ready()) {
+				session_err = -ENETDOWN;
+				break;
+			}
 
 			(void)app_params_sync_saved();
 			mqtt_drain_ota_results();
@@ -1147,19 +1329,49 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 				LOG_INF("saved parameters applied, reconnecting "
 					"with the new MQTT settings");
 				mqtt_reconfigure_requested = false;
+				session_err = -ECANCELED;
 				break;
 			}
 
-			if (keepalive_left <= 0) {
+			now_ms = k_uptime_get();
+			if (mqtt_ping_pending &&
+			    now_ms >= mqtt_ping_deadline_ms) {
+				LOG_ERR("MQTT PINGRESP timeout after %d ms",
+					CONFIG_APP_MQTT_PING_TIMEOUT_MS);
+				session_err = -ETIMEDOUT;
+				break;
+			}
+
+			keepalive_left = mqtt_keepalive_time_left(&client);
+			if (!mqtt_ping_pending && keepalive_left <= 0) {
 				err = mqtt_ping(&client);
 				if (err != 0) {
+					session_err = err;
 					break;
 				}
+				mqtt_ping_pending = true;
+				mqtt_ping_deadline_ms =
+					now_ms + CONFIG_APP_MQTT_PING_TIMEOUT_MS;
 				continue;
 			}
 
-			ret = poll(mqtt_fds, 1, MIN(1000, (int)keepalive_left));
+			if (keepalive_left > 0) {
+				poll_timeout_ms =
+					MIN(poll_timeout_ms,
+					    (int)keepalive_left);
+			}
+			if (mqtt_ping_pending) {
+				int64_t ping_left =
+					mqtt_ping_deadline_ms - now_ms;
+
+				poll_timeout_ms =
+					MIN(poll_timeout_ms,
+					    (int)MAX(1, ping_left));
+			}
+
+			ret = poll(mqtt_fds, 1, poll_timeout_ms);
 			if (ret < 0) {
+				session_err = -errno;
 				break;
 			}
 			if (ret == 0) {
@@ -1168,14 +1380,49 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 
 			err = mqtt_input(&client);
 			if (err != 0) {
+				session_err = err;
 				break;
 			}
 		}
 
-		LOG_WRN("MQTT session ended, reconnecting");
-		mqtt_abort(&client);
-		mqtt_connected = false;
-		k_sleep(K_MSEC(CONFIG_APP_MQTT_RECONNECT_DELAY_MS));
+		if (session_err == 0) {
+			session_err = -ECONNRESET;
+		}
+		if (session_err == -ENETDOWN) {
+			LOG_WRN_RATELIMIT("MQTT session stopped: industrial-PC "
+					  "uplink unavailable");
+		} else if (session_err != -ECANCELED) {
+			LOG_WRN_RATELIMIT("MQTT session ended (%d), "
+					  "reconnecting with backoff",
+					  session_err);
+		}
+		mqtt_abort_session();
+
+		if (session_err == -ENETDOWN ||
+		    !car_uplink_is_host_ready()) {
+			reconnect_delay_ms =
+				CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+			continue;
+		}
+		if (session_err == -ECANCELED) {
+			reconnect_delay_ms =
+				CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+			k_sleep(K_MSEC(500));
+			continue;
+		}
+		goto retry_backoff;
+
+retry_backoff:
+		{
+			const uint32_t wait_ms = reconnect_delay_ms;
+
+			reconnect_delay_ms =
+				mqtt_backoff_next(reconnect_delay_ms);
+			if (!mqtt_wait_backoff_ms(wait_ms)) {
+				reconnect_delay_ms =
+					CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS;
+			}
+		}
 	}
 }
 

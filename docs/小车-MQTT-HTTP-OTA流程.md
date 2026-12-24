@@ -177,6 +177,29 @@ HTTP 下载写入 `slot1` 期间：
 
 下载成功或失败后立即恢复正常健康监测和电源调度。
 
+### 联网通道状态与 MQTT 重连
+
+小车通过工控机 share 访问外部网络，外部 MQTT 连接受独立 uplink 状态门控：
+
+```text
+local_down -> host_down -> host_stabilizing -> host_up
+```
+
+- 本地 Ethernet carrier 或 IPv4 未就绪时，不发送工控机 ICMP，也不进行
+  DNS、TCP 或 MQTT 重连。
+- 本地正常后，使用独立 ICMP context 探测默认 IPv4 网关（当前
+  `192.168.61.2`）。连续失败达到阈值后停止 MQTT 重连；已经建立的远程
+  HTTP 连接由 Socket 错误自行结束，同时后台只低频探测工控机网关。
+- 网关恢复需要连续成功并经过稳定期后，才允许 MQTT 重新连接。
+- MQTT 连接成功并收到 CONNACK、SUBACK 后才视为订阅完成。
+- PINGREQ 发出后若未在规定时间内收到 PINGRESP，主动终止本地连接。
+- 工控机网关正常但 DNS、TCP、CONNACK、SUBACK 或 PINGRESP 失败时，MQTT
+  按 5 秒、10 秒、20 秒……逐步增加到 5 分钟指数退避。
+
+工控机探测使用自己的 ICMP context、信号量、sequence 和网关目标地址；
+CCTV（`192.168.61.52`）和网桥（`192.168.61.62`）仍由 `car_supervisor`
+使用独立 context 探测，互不共享回复信号量。
+
 ## 6. 平头与动臂固件
 
 平头和动臂使用不同的 MCUboot 签名密钥：
@@ -204,7 +227,7 @@ build/craner_car_stm32h743zit6_v3_luffing/craner_ai_safety_car/zephyr/zephyr.sig
 ```
 
 旧的 MCUmgr 固件上传、镜像 test/confirm、OS 管理组及项目侧局域网 OTA
-配置已删除。MCUmgr UDP 1337 仅保留文件系统（FS）组，用于远程拉取 SD 卡
+配置已删除。MCUmgr UDP 1337 仅保留文件系统（FS）组，用于局域网拉取 SD 卡
 离线日志；该通道不能上传固件或管理 MCUboot 镜像。
 
 ## 7. 关键配置
@@ -213,11 +236,15 @@ build/craner_car_stm32h743zit6_v3_luffing/craner_ai_safety_car/zephyr/zephyr.sig
 
 ```text
 CONFIG_APP_PARAMS=y
+CONFIG_APP_CAR_UPLINK=y
 CONFIG_APP_OTA_HTTP=y
 CONFIG_APP_MQTT_OTA=y
 CONFIG_APP_MQTT_OTA_COMMAND_TOPIC="ai_safety/%s/car/ota/server/car"
 CONFIG_APP_MQTT_OTA_REPLY_TOPIC="ai_safety/%s/car/ota/car/server"
 CONFIG_APP_MQTT_CID_SUFFIX="-car"
+CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS=5000
+CONFIG_APP_MQTT_RECONNECT_MAX_DELAY_MS=300000
+CONFIG_APP_MQTT_PING_TIMEOUT_MS=10000
 
 # 网络池与附属模块对齐
 CONFIG_NET_PKT_RX_COUNT=48

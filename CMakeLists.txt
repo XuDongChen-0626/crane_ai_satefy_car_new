@@ -30,6 +30,7 @@ add_subdirectory(app/car_imu)
 add_subdirectory(app/car_health)
 add_subdirectory(app/log_manage_app)
 add_subdirectory(app/app_params)
+add_subdirectory(app/car_uplink)
 add_subdirectory(app/ota_http)
 add_subdirectory(app/car_ota_mqtt)
 
@@ -43,6 +44,7 @@ target_include_directories(app PRIVATE
 	app/car_imu
 	app/car_health
 	app/app_params
+	app/car_uplink
 	app/ota_http
 	app/car_ota_mqtt
 )

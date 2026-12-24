@@ -14,6 +14,7 @@ rsource "component/offline_log_service/Kconfig"
 rsource "app/car_imu/Kconfig"
 rsource "app/log_manage_app/Kconfig"
 rsource "app/app_params/Kconfig"
+rsource "app/car_uplink/Kconfig"
 rsource "app/ota_http/Kconfig"
 rsource "app/car_ota_mqtt/Kconfig"
 

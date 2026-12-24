@@ -1,0 +1,70 @@
+menu "Car external uplink monitor"
+
+config APP_CAR_UPLINK
+	bool "Car industrial-PC uplink monitor"
+	default y
+	depends on NETWORKING && NET_IPV4 && NET_SOCKETS
+	depends on NETWORK_MANAGER_SERVICE
+	help
+	  Track local Ethernet readiness and probe the industrial-PC share
+	  gateway with ICMP before allowing external MQTT/HTTP reconnects.
+
+if APP_CAR_UPLINK
+
+config APP_CAR_UPLINK_GATEWAY_PROBE
+	bool "Require the default IPv4 gateway to answer ICMP"
+	default y
+	help
+	  Use the interface IPv4 gateway (for example 192.168.61.2) as a fast
+	  industrial-PC power/reachability gate. If disabled, only local
+	  carrier/IPv4 readiness gates the MQTT connection.
+
+config APP_CAR_UPLINK_PROBE_PERIOD_MS
+	int "Gateway probe period while host is up [ms]"
+	default 2000
+	range 500 10000
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_DOWN_PROBE_PERIOD_MS
+	int "Gateway probe period while host is down [ms]"
+	default 3000
+	range 1000 30000
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_PROBE_TIMEOUT_MS
+	int "Single gateway ICMP timeout [ms]"
+	default 300
+	range 100 2000
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_FAILURE_THRESHOLD
+	int "Consecutive gateway failures before declaring host down"
+	default 3
+	range 1 10
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_SUCCESS_THRESHOLD
+	int "Consecutive gateway replies before host recovery"
+	default 2
+	range 1 10
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_RECOVERY_SETTLE_MS
+	int "Extra settle delay after gateway recovery [ms]"
+	default 2000
+	range 0 10000
+	depends on APP_CAR_UPLINK_GATEWAY_PROBE
+
+config APP_CAR_UPLINK_THREAD_STACK_SIZE
+	int "Uplink monitor thread stack size"
+	default 3072
+	range 2048 6144
+
+config APP_CAR_UPLINK_THREAD_PRIORITY
+	int "Uplink monitor thread priority"
+	default 8
+	range 0 15
+
+endif
+
+endmenu
