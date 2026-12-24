@@ -17,7 +17,7 @@
 | `Com/modbus_tcp_server/*` 手写寄存器库 | `module/modbus_data_model` + `module/modbus_tcp_server` |
 | HAL RTC / PWR / BBRAM | Zephyr RTC/BBRAM + `src/pwr_stm32.c` |
 | HAL GPIO | Zephyr GPIO + DTS alias |
-| Mongoose Web OTA（端口 80，双 Bank） | **MCUboot + MCUmgr（UDP 1337）** |
+| Mongoose Web OTA（端口 80，双 Bank） | **MCUboot + MQTT/HTTP 远程 OTA** |
 
 ## 串口分配（与原工程一致）
 
@@ -41,12 +41,13 @@ git submodule update --init --recursive
 在工程根目录执行：
 
 ```powershell
-.\dev.ps1 build -target all -pristine   # 干净构建 bootloader + app
-.\dev.ps1 flash -target all             # 烧录 MCUboot + signed app
-.\dev.ps1 ota                           # OTA：上传 signed 镜像 -> test -> reset
-.\dev.ps1 image_list
-.\dev.ps1 image_confirm                 # 验证新固件后确认
+.\dev.ps1 build -config project_config_flat_top.json -target all -pristine
+.\dev.ps1 flash -config project_config_flat_top.json -include_bootloader
 ```
+
+固件升级使用 MQTT + HTTP 远程 OTA，详见
+`docs/小车-MQTT-HTTP-OTA流程.md`。旧的 MCUmgr 固件上传和镜像管理命令已移除；
+MCUmgr UDP 1337 仅用于离线日志下载。
 
 ## 寄存器语义
 

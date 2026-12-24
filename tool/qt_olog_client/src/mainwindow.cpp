@@ -2,7 +2,6 @@
 
 #include "log_browser.h"
 #include "mcumgr_downloader.h"
-#include "ota_dialog.h"
 #include "telnet_client.h"
 
 #include <QAction>
@@ -245,7 +244,6 @@ void MainWindow::buildUi()
 
     QMenu *toolsMenu = menuBar()->addMenu("工具(&T)");
     QAction *browserAction = toolsMenu->addAction("离线日志解析浏览器...");
-    QAction *otaAction = toolsMenu->addAction("OTA 固件管理...");
 
     connect(statusBtn, &QPushButton::clicked,
             this, &MainWindow::onStatusCommand);
@@ -282,11 +280,6 @@ void MainWindow::buildUi()
             this, &MainWindow::onClearConsole);
     connect(browserAction, &QAction::triggered, this, [this]() {
         LogBrowserDialog *dlg = new LogBrowserDialog(this);
-        dlg->setAttribute(Qt::WA_DeleteOnClose);
-        dlg->show();
-    });
-    connect(otaAction, &QAction::triggered, this, [this]() {
-        OtaDialog *dlg = new OtaDialog(this);
         dlg->setAttribute(Qt::WA_DeleteOnClose);
         dlg->show();
     });

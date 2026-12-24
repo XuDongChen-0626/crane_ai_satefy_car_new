@@ -1,0 +1,43 @@
+menu "MQTT HTTP OTA downloader"
+
+config APP_OTA_HTTP
+	bool "MQTT HTTP OTA downloader"
+	default y
+	depends on HTTP_CLIENT
+	depends on NET_SOCKETS
+	depends on MCUBOOT_IMG_MANAGER
+	depends on OTA_MANAGER_SERVICE
+	help
+	  Download a signed MCUboot image over HTTP and write it directly to
+	  slot1. MQTT commands start the download and publish the result. The
+	  device stays on the running image until a separate test command is
+	  received.
+
+if APP_OTA_HTTP
+
+config APP_OTA_HTTP_THREAD_STACK_SIZE
+	int "HTTP OTA worker stack size"
+	default 8192
+	range 4096 16384
+
+config APP_OTA_HTTP_THREAD_PRIORITY
+	int "HTTP OTA worker priority"
+	default 9
+	range 0 15
+
+config APP_OTA_HTTP_TIMEOUT_MS
+	int "Complete HTTP download timeout in milliseconds"
+	default 600000
+	range 30000 1800000
+	help
+	  Total time allowed for DNS lookup, TCP connect and the complete HTTP
+	  response. This is not a per-receive idle timeout.
+
+config APP_OTA_HTTP_RX_BUFFER_SIZE
+	int "HTTP response receive buffer size"
+	default 1536
+	range 512 4096
+
+endif
+
+endmenu

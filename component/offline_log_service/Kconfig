@@ -203,7 +203,6 @@ config OFFLINE_LOG_MCUMGR
 	help
 	  Register an MCUmgr file-access guard that allows download/status/
 	  checksum of the offline log root only, denies arbitrary uploads, and
-	  records file transfer events. Also records image-management DFU
-	  events when MCUMGR_GRP_IMG is enabled.
+	  records file transfer events.
 
 endmenu

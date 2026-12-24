@@ -681,6 +681,12 @@ static void rtc_power_schedule_check(void)
 		return;
 	}
 
+	/* Do not enter soft sleep or STM32 standby while HTTP OTA is writing
+	 * slot1. Time display and host calibration above still run normally. */
+	if (is_ota_updating != 0U) {
+		return;
+	}
+
 #if !defined(CONFIG_CAR_CRANE_TYPE_FLAT_TOP)
 	/* Luffing-jib keeps RTC time sync but has no sleep/standby schedule. */
 	return;

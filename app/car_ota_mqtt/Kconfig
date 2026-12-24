@@ -1,0 +1,85 @@
+menu "Car MQTT OTA manager"
+
+config APP_MQTT_OTA
+	bool "Car MQTT OTA manager"
+	default y
+	depends on MQTT_LIB && NET_SOCKETS
+	depends on APP_PARAMS
+	depends on APP_OTA_HTTP
+	select JSON_LIBRARY
+	help
+	  Connect to the MQTT broker and accept remote OTA commands on the
+	  car-specific topic. The connection is initiated by the car, so it
+	  works through the industrial PC network-share path without an inbound
+	  port mapping on the car.
+
+if APP_MQTT_OTA
+
+config APP_MQTT_OTA_COMMAND_TOPIC
+	string "MQTT OTA command subscription topic template"
+	default "ai_safety/%s/car/ota/server/car"
+	help
+	  Topic template with exactly one %s, replaced at run time by the
+	  device tag such as ais001.
+
+config APP_MQTT_OTA_REPLY_TOPIC
+	string "MQTT OTA response topic template"
+	default "ai_safety/%s/car/ota/car/server"
+	help
+	  Topic on which the car publishes OTA JSON responses.
+
+config APP_MQTT_TOPIC_MAX
+	int "Maximum assembled MQTT topic length"
+	default 96
+	range 48 160
+
+config APP_MQTT_CID_SUFFIX
+	string "Suffix between the car device tag and hardware short id"
+	default "-car"
+	help
+	  Client id format: ais<device.no><suffix>-<short_id>, for example
+	  ais001-car-1a2b.
+
+config APP_MQTT_CID_MAX
+	int "Maximum MQTT client id length"
+	default 48
+	range 16 96
+
+config APP_MQTT_RX_BUF_SIZE
+	int "MQTT receive buffer size"
+	default 1024
+	range 512 4096
+
+config APP_MQTT_TX_BUF_SIZE
+	int "MQTT transmit buffer size"
+	default 1024
+	range 512 4096
+
+config APP_MQTT_THREAD_STACK_SIZE
+	int "MQTT OTA thread stack size"
+	default 4096
+	range 2048 8192
+
+config APP_MQTT_THREAD_PRIORITY
+	int "MQTT OTA thread priority"
+	default 7
+	range 0 15
+
+config APP_MQTT_RECONNECT_DELAY_MS
+	int "MQTT reconnect delay in milliseconds"
+	default 5000
+	range 1000 60000
+
+config APP_MQTT_CONNECT_TIMEOUT_MS
+	int "MQTT CONNACK timeout in milliseconds"
+	default 5000
+	range 1000 60000
+
+config APP_MQTT_OTA_RESET_DELAY_MS
+	int "Delay between reset acknowledgement and reboot"
+	default 2000
+	range 500 10000
+
+endif
+
+endmenu

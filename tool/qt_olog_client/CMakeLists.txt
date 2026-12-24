@@ -16,8 +16,6 @@ add_executable(craner_olog_client
     src/log_parser.cpp
     src/log_browser.h
     src/log_browser.cpp
-    src/ota_dialog.h
-    src/ota_dialog.cpp
     src/telnet_client.h
     src/telnet_client.cpp
     src/mcumgr_downloader.h

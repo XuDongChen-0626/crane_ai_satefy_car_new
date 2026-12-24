@@ -54,7 +54,7 @@ module/<name>/
    device_identity_service ──可选──▶ device_param_server (Settings/ZMS)
    time_manager_service   ──NTP──▶ network_manager_service 提供的网络
    fault_dump_service     ──原生 coredump──▶ Flash coredump 分区
-   ota_manager_service    ──MCUboot img manager + mcumgr UDP──▶ slot0/slot1
+   ota_manager_service    ──MCUboot img manager + MQTT/HTTP OTA app──▶ slot0/slot1
    system_health_service  ──可选后端──▶ watchdog / GPIO LED / reboot / ICMP
 
    （工程新增的 component/offline_log_service 会同时依赖
@@ -236,7 +236,7 @@ CONFIG_TIME_LOCAL_TIMEZONE_OFFSET_MINUTES=480  # UTC+8
 
 ### 4.1 定位
 
-围绕 MCUboot 提供镜像状态查询、`image test/confirm/reset` 与“未确认镜像超时回滚保护”。它不负责镜像上传链路（上传通常走 mcumgr image upload 或项目自研链路），只管理 slot 状态。
+围绕 MCUboot 提供镜像状态查询、`image test/confirm/reset` 与“未确认镜像超时回滚保护”。本工程通过 `app/ota_http` 和 `app/car_ota_mqtt` 实现 MQTT 控制、HTTP 下载到 slot1 的远程 OTA。
 
 ### 4.2 公共 API 要点
 
@@ -256,7 +256,7 @@ int ota_manager_reset(void);
 ```conf
 CONFIG_OTA_MANAGER_SERVICE=y
 CONFIG_OTA_MANAGER_SERVICE_TEST_TIMEOUT_S=3600
-# 依赖：MCUBOOT_IMG_MANAGER、REBOOT、FLASH/FLASH_MAP/STREAM_FLASH、MCUMGR UDP(1337)
+# 依赖：MCUBOOT_IMG_MANAGER、REBOOT、FLASH/FLASH_MAP/STREAM_FLASH
 ```
 
 ### 4.4 Shell
@@ -266,7 +266,8 @@ CONFIG_OTA_MANAGER_SERVICE_TEST_TIMEOUT_S=3600
 ### 4.5 本工程状态
 
 - 已启用，`CONFIG_OTA_MANAGER_SERVICE_TEST_TIMEOUT_S=3600`。
-- 本工程同时启用 MCUmgr IMG/OS 组 + UDP 1337，标准流程为 `mcumgr image upload` 写入 slot1 → shell `image test` → 重启验证 → `image confirm`。
+- 本工程标准流程为 MQTT `ota_download` → HTTP 写入 slot1 → `ota_test` → `reset` → 启动验证 → `ota_confirm`。
+- MCUmgr IMG/OS 组已删除；UDP 1337 仅保留 FS 组用于离线日志下载。
 - 未确认镜像超时会自动冷复位，由 MCUboot 回滚到旧镜像。
 - 离线日志组件通过 MCUboot API/事件观察 test boot、confirm、rollback，并在启动时记录 swap 状态。
 
@@ -521,7 +522,7 @@ CONFIG_MODBUS_TCP_SERVER_SHELL=y
 | 可信时间 | time_manager_service | component/offline_log_service、RTC/NTP 配置 |
 | 复位原因/故障记录 | fault_dump_service | component/offline_log_service 启动事件 |
 | 设备唯一身份 | device_identity_service | 离线日志文件头/事件 |
-| OTA 镜像状态管理 | ota_manager_service | shell、MCUmgr 流程 |
+| OTA 镜像状态管理 | ota_manager_service + app/ota_http + app/car_ota_mqtt | MQTT + HTTP 远程 OTA、shell 运维命令 |
 | 系统健康监督 | system_health_service | 预留（当前关闭） |
 | 参数持久化 | device_param_server | 预留（当前关闭，DTS 分区已备） |
 

@@ -26,4 +26,11 @@ enum car_health_event {
 /** Disable/enable field events while the device is in sleep mode. */
 void car_health_sleep_update(bool sleeping);
 
+/*
+ * Pause field-health monitoring while the HTTP worker is writing slot1.
+ * The network supervisor and RTC scheduler also observe is_ota_updating.
+ */
+void car_health_ota_begin(void);
+void car_health_ota_end(void);
+
 #endif /* CAR_HEALTH_H_ */

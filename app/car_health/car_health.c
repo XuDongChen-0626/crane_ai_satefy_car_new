@@ -27,11 +27,6 @@
 #if defined(CONFIG_TIME_MANAGER_SERVICE)
 #include "time_manager_service.h"
 #endif
-#if defined(CONFIG_MCUMGR_GRP_IMG)
-#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>
-#include <zephyr/mgmt/mcumgr/grp/img_mgmt/img_mgmt_callbacks.h>
-#endif
-
 LOG_MODULE_REGISTER(car_health, CONFIG_LOG_DEFAULT_LEVEL);
 
 #if defined(CONFIG_SYS_HEALTH_ICMP_PROBE)
@@ -315,6 +310,7 @@ static const uint16_t field_events[] = {
 };
 
 static bool sleep_state;
+static bool ota_state;
 
 static bool car_health_event_enabled_by_product(uint16_t event)
 {
@@ -340,61 +336,48 @@ void car_health_sleep_update(bool sleeping)
 	for (size_t i = 0; i < ARRAY_SIZE(field_events); i++) {
 		if (sleeping) {
 			sys_health_event_disable(field_events[i]);
-		} else if (car_health_event_enabled_by_product(field_events[i])) {
+		} else if (!ota_state &&
+			   car_health_event_enabled_by_product(field_events[i])) {
 			sys_health_event_enable(field_events[i]);
 		}
 	}
-	LOG_INF("health field events %s", sleeping ? "disabled (sleep)" :
-					      "enabled (wake)");
+	LOG_INF("health field events %s",
+		sleeping ? "disabled (sleep)" :
+		(ota_state ? "kept disabled (OTA)" : "enabled (wake)"));
 }
 
-static void dfu_gate(bool upload_active)
+void car_health_ota_begin(void)
 {
-#if CAR_HEALTH_NET_ACTIVE
-	if (upload_active) {
-		sys_health_event_disable(CAR_HEALTH_EVENT_NET_PROBE);
-		LOG_INF("DFU upload active: net watchdog gated");
-	} else {
-		sys_health_event_enable(CAR_HEALTH_EVENT_NET_PROBE);
-		sys_health_event_report(CAR_HEALTH_EVENT_NET_PROBE);
-		LOG_INF("DFU upload done: net watchdog resumed");
+	if (ota_state) {
+		return;
 	}
-#else
-	LOG_DBG("DFU gate: net watchdog disabled in this build");
-#endif
+
+	ota_state = true;
+	is_ota_updating = 1U;
+	for (size_t i = 0; i < ARRAY_SIZE(field_events); i++) {
+		sys_health_event_disable(field_events[i]);
+	}
+
+	LOG_INF("OTA download active: field health monitoring paused");
 }
 
-#if defined(CONFIG_MCUMGR_GRP_IMG)
-static struct mgmt_callback img_cb;
-
-static enum mgmt_cb_return img_dfu_gate_cb(uint32_t event,
-					   enum mgmt_cb_return prev_status,
-					   int32_t *rc, uint16_t *group,
-					   bool *abort_more, void *data,
-					   size_t data_size)
+void car_health_ota_end(void)
 {
-	ARG_UNUSED(prev_status);
-	ARG_UNUSED(rc);
-	ARG_UNUSED(group);
-	ARG_UNUSED(abort_more);
-	ARG_UNUSED(data);
-	ARG_UNUSED(data_size);
-
-	switch (event) {
-	case MGMT_EVT_OP_IMG_MGMT_DFU_STARTED:
-		dfu_gate(true);
-		break;
-	case MGMT_EVT_OP_IMG_MGMT_DFU_PENDING:
-	case MGMT_EVT_OP_IMG_MGMT_DFU_CONFIRMED:
-	case MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED:
-		dfu_gate(false);
-		break;
-	default:
-		break;
+	if (!ota_state) {
+		return;
 	}
-	return MGMT_CB_OK;
+
+	for (size_t i = 0; i < ARRAY_SIZE(field_events); i++) {
+		if (!sleep_state &&
+		    car_health_event_enabled_by_product(field_events[i])) {
+			sys_health_event_enable(field_events[i]);
+		}
+	}
+
+	is_ota_updating = 0U;
+	ota_state = false;
+	LOG_INF("OTA download finished: field health monitoring resumed");
 }
-#endif
 
 static int car_health_init(void)
 {
@@ -413,15 +396,6 @@ static int car_health_init(void)
 		LOG_ERR("system health init failed: %d", ret);
 		return ret;
 	}
-
-#if defined(CONFIG_MCUMGR_GRP_IMG)
-	img_cb.event_id = MGMT_EVT_OP_IMG_MGMT_DFU_STARTED |
-			  MGMT_EVT_OP_IMG_MGMT_DFU_PENDING |
-			  MGMT_EVT_OP_IMG_MGMT_DFU_CONFIRMED |
-			  MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED;
-	img_cb.callback = img_dfu_gate_cb;
-	mgmt_callback_register(&img_cb);
-#endif
 
 	LOG_INF("car health ready: net watchdog %s",
 		CAR_HEALTH_NET_ACTIVE ? "enabled" : "disabled");

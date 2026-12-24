@@ -1,0 +1,41 @@
+menu "Application parameters (device id / MQTT broker)"
+
+config APP_PARAMS
+	bool "Application parameter table"
+	default y
+	depends on DEVICE_PARAM_SERVER
+	help
+	  Register the car product parameter table (device.no and mqtt.*) in
+	  module/device_param_server. Values are persisted in the QSPI
+	  param-store partition and drive the MQTT topics, client id and broker
+	  connection without rebuilding the firmware.
+
+if APP_PARAMS
+
+config APP_PARAM_DEVICE_NO_KEY
+	string "Parameter key holding the factory device number"
+	default "device.no"
+	help
+	  Factory device number used in MQTT topics. It is a plain number such
+	  as "001"; the firmware adds the "ais" prefix when building the topic
+	  and client id. When unset, the hardware-derived short id is used.
+
+config APP_PARAM_MQTT_SERVER_DEFAULT
+	string "Default MQTT broker address"
+	default "mqtt.craner.hk"
+
+config APP_PARAM_MQTT_PORT_DEFAULT
+	string "Default MQTT broker port"
+	default "1883"
+
+config APP_PARAM_MQTT_USER_DEFAULT
+	string "Default MQTT broker user name"
+	default "hkcrctest"
+
+config APP_PARAM_MQTT_PASSWORD_DEFAULT
+	string "Default MQTT broker password"
+	default "crcHK3130"
+
+endif
+
+endmenu
