@@ -49,6 +49,10 @@ git submodule update --init --recursive
 `docs/小车-MQTT-HTTP-OTA流程.md`。旧的 MCUmgr 固件上传和镜像管理命令已移除；
 MCUmgr UDP 1337 仅用于离线日志下载。
 
+远程 Shell 调试复用现有 MQTT 连接，详见 `docs/小车-MQTT远程调试流程.md`。
+第一阶段使用明文 MQTT 会话认证，上线前应配置精确 Topic ACL。
+配套 Qt 终端位于 `tool/qt_remote_debug_client`；持续终端流发布版位于 `tool/qt_remote_debug_client/release/craner_remote_debug_client_v0.3_win64`。
+
 ## 寄存器语义
 
 Modbus TCP 寄存器地址与旧固件保持一致（输入寄存器 0~49、保持寄存器 0~49、

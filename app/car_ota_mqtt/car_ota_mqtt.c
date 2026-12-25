@@ -1,15 +1,18 @@
 /*
- * MQTT OTA manager for the crane safety car.
+ * MQTT manager for the crane safety car.
  *
  * Topics and the MQTT client id follow the attached-module protocol, but the
  * car namespace and -car client suffix are used:
  *
- *   Subscribe : ai_safety/<device-tag>/car/ota/server/car
- *   Publish   : ai_safety/<device-tag>/car/ota/car/server
- *   Client id : ais<device.no>-car-<short-id>
+ *   OTA subscribe   : ai_safety/<device-tag>/car/ota/server/car
+ *   OTA publish     : ai_safety/<device-tag>/car/ota/car/server
+ *   Debug subscribe : ai_safety/<device-tag>/car/debug/server/car
+ *   Debug publish   : ai_safety/<device-tag>/car/debug/car/server
+ *   Client id       : ais<device.no>-car-<short-id>
  *
- * This application owns only OTA MQTT handling. It does not include the
- * attached module's industrial-PC power-control or analog-input business.
+ * This application owns the car MQTT connection and bridges debug messages
+ * to the dedicated Shell backend. It does not include the attached module's
+ * industrial-PC power-control or analog-input business.
  */
 
 #include <ctype.h>
@@ -33,6 +36,9 @@
 
 #include "app_params.h"
 #include "car_uplink.h"
+#if defined(CONFIG_APP_DEBUG_MQTT)
+#include "car_debug_mqtt.h"
+#endif
 #include "device_identity_service.h"
 #include "ota_http.h"
 #include "ota_manager_service.h"
@@ -165,6 +171,10 @@ static struct mqtt_utf8 mqtt_password;
 
 static char ota_command_topic[CONFIG_APP_MQTT_TOPIC_MAX];
 static char ota_reply_topic[CONFIG_APP_MQTT_TOPIC_MAX];
+#if defined(CONFIG_APP_DEBUG_MQTT)
+static char debug_command_topic[CONFIG_APP_MQTT_TOPIC_MAX];
+static char debug_reply_topic[CONFIG_APP_MQTT_TOPIC_MAX];
+#endif
 static char mqtt_cid[CONFIG_APP_MQTT_CID_MAX];
 static bool ota_boot_notice_published;
 
@@ -402,9 +412,28 @@ static int mqtt_build_identity(void)
 		return err;
 	}
 
+#if defined(CONFIG_APP_DEBUG_MQTT)
+	err = app_params_format_topic(CONFIG_APP_DEBUG_MQTT_COMMAND_TOPIC,
+				      debug_command_topic,
+				      sizeof(debug_command_topic));
+	if (err != 0) {
+		return err;
+	}
+	err = app_params_format_topic(CONFIG_APP_DEBUG_MQTT_REPLY_TOPIC,
+				      debug_reply_topic,
+				      sizeof(debug_reply_topic));
+	if (err != 0) {
+		return err;
+	}
+#endif
+
 	LOG_INF("MQTT OTA identity: client id %s", mqtt_cid);
 	LOG_INF("MQTT OTA topics: subscribe=%s reply=%s", ota_command_topic,
 		ota_reply_topic);
+#if defined(CONFIG_APP_DEBUG_MQTT)
+	LOG_INF("MQTT debug topics: subscribe=%s reply=%s",
+		debug_command_topic, debug_reply_topic);
+#endif
 
 	return 0;
 }
@@ -435,6 +464,14 @@ static int mqtt_publish_text(const char *topic, const char *text, size_t len,
 
 	return err;
 }
+
+#if defined(CONFIG_APP_DEBUG_MQTT)
+static int mqtt_publish_debug_frame(const char *payload, size_t len)
+{
+	return mqtt_publish_text(debug_reply_topic, payload, len,
+				 MQTT_QOS_1_AT_LEAST_ONCE);
+}
+#endif
 
 static int mqtt_publish_ota_json(const struct json_obj_descr *descr,
 				 size_t descr_len, const void *value)
@@ -910,6 +947,9 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 		size_t topic_len = p->message.topic.topic.size;
 		uint32_t len = p->message.payload.len;
 		bool is_ota_command;
+#if defined(CONFIG_APP_DEBUG_MQTT)
+		bool is_debug_command = false;
+#endif
 		int err;
 
 		if (p->message.topic.topic.utf8 == NULL) {
@@ -921,7 +961,15 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 			topic_len == strlen(ota_command_topic) &&
 			memcmp(p->message.topic.topic.utf8, ota_command_topic,
 			       topic_len) == 0;
+#if defined(CONFIG_APP_DEBUG_MQTT)
+		is_debug_command =
+			topic_len == strlen(debug_command_topic) &&
+			memcmp(p->message.topic.topic.utf8, debug_command_topic,
+			       topic_len) == 0;
+		if (!is_ota_command && !is_debug_command) {
+#else
 		if (!is_ota_command) {
+#endif
 			LOG_WRN_RATELIMIT("Ignoring publish on unexpected topic");
 			break;
 		}
@@ -938,6 +986,28 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 		}
 		payload[len] = '\0';
 
+#if defined(CONFIG_APP_DEBUG_MQTT)
+		if (is_debug_command) {
+			if (p->retain_flag) {
+				LOG_WRN_RATELIMIT("Ignoring retained MQTT debug command");
+			} else {
+				car_debug_mqtt_handle_payload(payload, len);
+			}
+			if (p->message.topic.qos ==
+			    MQTT_QOS_1_AT_LEAST_ONCE) {
+				const struct mqtt_puback_param ack = {
+					.message_id = p->message_id,
+				};
+
+				err = mqtt_publish_qos1_ack(c, &ack);
+				if (err != 0) {
+					LOG_WRN("Cannot acknowledge MQTT debug command: %d",
+						err);
+				}
+			}
+			break;
+		}
+#endif
 		if (p->message.topic.qos == MQTT_QOS_1_AT_LEAST_ONCE) {
 			const struct mqtt_puback_param ack = {
 				.message_id = p->message_id,
@@ -962,11 +1032,19 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 		mqtt_subscribe_result = -EIO;
 		if (evt->result == 0 &&
 		    evt->param.suback.return_codes.data != NULL &&
-		    evt->param.suback.return_codes.len > 0U) {
-			const uint8_t granted =
-				evt->param.suback.return_codes.data[0];
+		    evt->param.suback.return_codes.len >=
+			    (IS_ENABLED(CONFIG_APP_DEBUG_MQTT) ? 2U : 1U)) {
+			bool all_accepted = true;
 
-			if (granted <= MQTT_SUBACK_SUCCESS_QoS_2) {
+			for (size_t i = 0U;
+			     i < evt->param.suback.return_codes.len; i++) {
+				if (evt->param.suback.return_codes.data[i] >
+				    MQTT_SUBACK_SUCCESS_QoS_2) {
+					all_accepted = false;
+					break;
+				}
+			}
+			if (all_accepted) {
 				mqtt_subscribe_result = 0;
 			}
 		}
@@ -974,6 +1052,9 @@ static void mqtt_event_handler(struct mqtt_client *const c,
 		if (mqtt_subscribe_result == 0) {
 			mqtt_subscribed = true;
 			LOG_INF("MQTT subscribed to %s", ota_command_topic);
+#if defined(CONFIG_APP_DEBUG_MQTT)
+			LOG_INF("MQTT subscribed to %s", debug_command_topic);
+#endif
 		} else {
 			LOG_ERR("MQTT SUBACK rejected: result=%d code=0x%02x",
 				evt->result,
@@ -1113,20 +1194,31 @@ static int mqtt_wait_connack(void)
 	return -ETIMEDOUT;
 }
 
-static int mqtt_subscribe_ota_topic(void)
+static int mqtt_subscribe_topics(void)
 {
 	const uint16_t message_id =
 		(uint16_t)(sys_rand16_get() | 1U);
-	struct mqtt_topic topic = {
-		.topic = {
-			.utf8 = (uint8_t *)ota_command_topic,
-			.size = strlen(ota_command_topic),
+	struct mqtt_topic topics[] = {
+		{
+			.topic = {
+				.utf8 = (uint8_t *)ota_command_topic,
+				.size = strlen(ota_command_topic),
+			},
+			.qos = MQTT_QOS_1_AT_LEAST_ONCE,
 		},
-		.qos = MQTT_QOS_1_AT_LEAST_ONCE,
+#if defined(CONFIG_APP_DEBUG_MQTT)
+		{
+			.topic = {
+				.utf8 = (uint8_t *)debug_command_topic,
+				.size = strlen(debug_command_topic),
+			},
+			.qos = MQTT_QOS_1_AT_LEAST_ONCE,
+		},
+#endif
 	};
 	const struct mqtt_subscription_list sub_list = {
-		.list = &topic,
-		.list_count = 1U,
+		.list = topics,
+		.list_count = ARRAY_SIZE(topics),
 		.message_id = message_id,
 	};
 
@@ -1174,6 +1266,9 @@ static int mqtt_wait_suback(void)
 static void mqtt_abort_session(void)
 {
 	(void)mqtt_abort(&client);
+#if defined(CONFIG_APP_DEBUG_MQTT)
+	car_debug_mqtt_on_disconnect();
+#endif
 	mqtt_connected = false;
 	mqtt_subscribed = false;
 	mqtt_subscribe_done = false;
@@ -1255,7 +1350,7 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 
 		err = mqtt_build_identity();
 		if (err != 0) {
-			LOG_ERR("Cannot build the MQTT OTA identity: %d", err);
+			LOG_ERR("Cannot build the MQTT identity: %d", err);
 			goto retry_backoff;
 		}
 
@@ -1287,16 +1382,16 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 			goto retry_backoff;
 		}
 
-		err = mqtt_subscribe_ota_topic();
+		err = mqtt_subscribe_topics();
 		if (err != 0) {
-			LOG_ERR("MQTT OTA subscribe failed: %d", err);
+			LOG_ERR("MQTT subscribe failed: %d", err);
 			mqtt_abort_session();
 			goto retry_backoff;
 		}
 
 		err = mqtt_wait_suback();
 		if (err != 0) {
-			LOG_WRN_RATELIMIT("MQTT OTA SUBACK failed: %d", err);
+			LOG_WRN_RATELIMIT("MQTT SUBACK failed: %d", err);
 			mqtt_abort_session();
 			if (err == -ENETDOWN) {
 				reconnect_delay_ms =
@@ -1324,6 +1419,12 @@ static void mqtt_ota_thread(void *p1, void *p2, void *p3)
 
 			(void)app_params_sync_saved();
 			mqtt_drain_ota_results();
+#if defined(CONFIG_APP_DEBUG_MQTT)
+			car_debug_mqtt_poll();
+			if (car_debug_mqtt_is_active()) {
+				poll_timeout_ms = 100;
+			}
+#endif
 
 			if (mqtt_reconfigure_requested) {
 				LOG_INF("saved parameters applied, reconnecting "
@@ -1441,6 +1542,12 @@ static int car_ota_mqtt_init(void)
 		LOG_ERR("MQTT OTA identity is invalid; check device.no and the "
 			"OTA topic templates");
 	}
+
+#if defined(CONFIG_APP_DEBUG_MQTT)
+	if (car_debug_mqtt_bind(mqtt_publish_debug_frame) != 0) {
+		LOG_ERR("Cannot bind MQTT debug output publisher");
+	}
+#endif
 
 	(void)app_params_register_change_cb(mqtt_params_changed, NULL);
 

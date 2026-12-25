@@ -1,0 +1,110 @@
+menu "Car MQTT remote debug shell"
+
+config APP_DEBUG_MQTT
+	bool "Car MQTT remote debug shell"
+	default n
+	depends on APP_MQTT_OTA
+	depends on SHELL
+	depends on JSON_LIBRARY
+	depends on ENTROPY_GENERATOR
+	help
+	  Expose a dedicated Zephyr Shell backend over the car's existing
+	  MQTT connection. Shell input is gated by a device-local username,
+	  password and time-limited debug session.
+
+if APP_DEBUG_MQTT
+
+config APP_DEBUG_MQTT_COMMAND_TOPIC
+	string "MQTT debug command subscription topic template"
+	default "ai_safety/%s/car/debug/server/car"
+	help
+	  Topic template with exactly one %s, replaced at run time by the
+	  device tag such as ais001.
+
+config APP_DEBUG_MQTT_REPLY_TOPIC
+	string "MQTT debug output and response topic template"
+	default "ai_safety/%s/car/debug/car/server"
+	help
+	  Topic on which Shell output, login responses and errors are
+	  published.
+
+config APP_DEBUG_MQTT_USERNAME_PREFIX
+	string "Remote debug account name prefix"
+	default "ai_safety_car_"
+	help
+	  The complete account is this prefix followed by the runtime device
+	  tag. For device.no=001 the account is ai_safety_car_ais001.
+
+config APP_DEBUG_MQTT_PASSWORD
+	string "Remote debug account password"
+	default "emb123456"
+	help
+	  Device-local password checked before a debug session is created.
+
+config APP_DEBUG_MQTT_SESSION_DEFAULT_TTL_S
+	int "Default debug session lifetime [seconds]"
+	default 1800
+	range 10 3600
+	help
+	  Session lifetime used when a login request does not specify
+	  ttlSeconds.
+
+config APP_DEBUG_MQTT_SESSION_MIN_TTL_S
+	int "Minimum requested debug session lifetime [seconds]"
+	default 60
+	range 10 3600
+
+config APP_DEBUG_MQTT_SESSION_MAX_TTL_S
+	int "Maximum requested debug session lifetime [seconds]"
+	default 3600
+	range 10 86400
+
+config APP_DEBUG_MQTT_MAX_FAILED_LOGINS
+	int "Consecutive failed logins before temporary lockout"
+	default 5
+	range 1 20
+
+config APP_DEBUG_MQTT_LOCKOUT_TIME_S
+	int "Debug login lockout duration [seconds]"
+	default 60
+	range 5 3600
+
+config APP_DEBUG_MQTT_CHUNK_SIZE
+	int "Maximum Shell output bytes per MQTT terminal frame"
+	default 192
+	range 64 256
+
+config APP_DEBUG_MQTT_TX_BUFFER_SIZE
+	int "Buffered Shell output bytes waiting for MQTT publish"
+	default 2048
+	range 256 4096
+
+config APP_DEBUG_MQTT_RX_BUFFER_SIZE
+	int "Buffered authenticated Shell input bytes"
+	default 512
+	range 128 2048
+	help
+	  Input is only consumed by the shell backend while a remote debug
+	  session is active or while a closing session is consuming Ctrl-C.
+
+config APP_DEBUG_MQTT_LOG_QUEUE_SIZE
+	int "Remote debug Shell log queue size in bytes"
+	default 512
+	range 128 2048
+	help
+	  Per-instance Shell log backend queue capacity in bytes. The
+	  backend stores complete log messages in this queue while they
+	  wait to be forwarded to the MQTT terminal stream.
+
+config APP_DEBUG_MQTT_PROMPT
+	string "Remote debug Shell prompt"
+	default ""
+	help
+	  Prompt printed by the dedicated debug Shell. Leave empty when the
+	  remote client renders its own prompt, matching Zephyr's native MQTT
+	  Shell backend. A non-empty prompt requires VT100-aware rendering
+	  when logs are forwarded through the Shell log backend.
+
+endif
+
+endmenu
