@@ -33,3 +33,7 @@
 	path = module/imu_sample_service
 	url = https://github.com/HKCRC/imu_sample_service.git
 	branch = main
+[submodule "tool/qt_remote_debug_client"]
+	path = tool/qt_remote_debug_client
+	url = https://github.com/XuDongChen-0626/craner_mqtt_remote_debug_client.git
+	branch = main
