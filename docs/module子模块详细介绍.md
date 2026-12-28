@@ -267,7 +267,8 @@ CONFIG_OTA_MANAGER_SERVICE_TEST_TIMEOUT_S=3600
 
 - 已启用，`CONFIG_OTA_MANAGER_SERVICE_TEST_TIMEOUT_S=3600`。
 - 本工程标准流程为 MQTT `ota_download` → HTTP 写入 slot1 → `ota_test` → `reset` → 启动验证 → `ota_confirm`。
-- MCUmgr IMG/OS 组已删除；UDP 1337 仅保留 FS 组用于离线日志下载。
+- MCUmgr IMG/OS 组已恢复；UDP 1337 同时支持局域网 OTA 与离线日志下载。
+- 远程 MQTT+HTTP OTA 与局域网 MCUmgr OTA 完全对等，通过 `ota_arbiter` 按步骤互斥访问 slot1；拿不到锁立即失败，不抢占、不等待。
 - 未确认镜像超时会自动冷复位，由 MCUboot 回滚到旧镜像。
 - 离线日志组件通过 MCUboot API/事件观察 test boot、confirm、rollback，并在启动时记录 swap 状态。
 

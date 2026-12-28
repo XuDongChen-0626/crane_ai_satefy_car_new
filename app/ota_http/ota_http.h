@@ -20,6 +20,7 @@ extern "C" {
 struct ota_http_download_request {
 	char url[OTA_HTTP_URL_MAX];
 	char request_id[OTA_HTTP_REQUEST_ID_MAX];
+	uint32_t ota_lock_token;
 };
 
 struct ota_http_result {

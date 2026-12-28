@@ -21,6 +21,8 @@
 - 自动记住设备 IP、端口、mcumgr 路径、保存目录与窗口位置（QSettings）。
 - 菜单栏“工具 → 离线日志解析浏览器...”：把本地下载目录里所有离线日志解析为
   有信任时间 / pending → 日期 → 内容类型 → 按时间排列的记录浏览。
+- 菜单栏“工具 → OTA 固件管理...”：通过 MCUmgr UDP 上传固件并执行 image list/test/reset，
+  也提供固件列表、image confirm 和单步复位。另一个 OTA 步骤正在执行时，设备会立即返回 busy。
 
 ## 依赖
 
@@ -28,7 +30,7 @@
 - CMake >= 3.16、支持 C++17 的编译器（MSVC 已自动加 `/utf-8`）
 - 设备侧：
   - Telnet shell（Zephyr，端口默认 23）
-  - `mcumgr` 服务（UDP 端口默认 1337），并启用 MCUmgr FS 组
+  - `mcumgr` 服务（UDP 端口默认 1337），并启用 MCUmgr IMG、OS 与 FS 组
 - PC 侧：
   - [mcumgr](https://github.com/apache/mynewt-mcumgr) 命令行，能执行
     `mcumgr --conntype udp --connstring <ip>:1337 fs download ...`

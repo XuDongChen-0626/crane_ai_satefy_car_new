@@ -1,0 +1,20 @@
+menu "OTA update arbitration"
+
+config OTA_ARBITER
+	bool "Coordinate remote OTA and MCUmgr slot1 access"
+	default y if APP_OTA_HTTP || MCUMGR_GRP_IMG
+	depends on APP_OTA_HTTP || MCUMGR_GRP_IMG
+	help
+	  Serialize access to MCUboot slot1 between MQTT+HTTP OTA and the
+	  local MCUmgr image-management group. Every OTA step tries the
+	  lock without waiting and fails immediately when another step is active.
+
+config OTA_ARBITER_UPLOAD_TIMEOUT_MS
+	int "MCUmgr upload idle lease timeout [milliseconds]"
+	default 30000
+	range 5000 300000
+	help
+	  Release a multi-chunk MCUmgr upload step if no further chunk arrives
+	  for this duration.
+
+endmenu

@@ -30,6 +30,7 @@
 #include <zephyr/sys/util.h>
 
 #include "car_health.h"
+#include "ota_arbiter.h"
 #include "ota_manager_service.h"
 
 LOG_MODULE_REGISTER(ota_http, CONFIG_LOG_DEFAULT_LEVEL);
@@ -436,6 +437,7 @@ static void ota_http_worker(void *p1, void *p2, void *p3)
 			LOG_ERR("OTA HTTP: result queue full, dropping result");
 		}
 
+		ota_arbiter_end(request.ota_lock_token);
 		atomic_set(&download_active, 0);
 	}
 }
@@ -462,11 +464,19 @@ int ota_http_request_download(const char *url, const char *request_id)
 		return -EBUSY;
 	}
 
+	if (ota_arbiter_try_begin(OTA_ARBITER_USER_REMOTE,
+					 OTA_ARBITER_STEP_DOWNLOAD,
+					 &request.ota_lock_token) != 0) {
+		atomic_set(&download_active, 0);
+		return -EBUSY;
+	}
+
 	(void)snprintk(request.url, sizeof(request.url), "%s", url);
 	(void)snprintk(request.request_id, sizeof(request.request_id), "%s",
 		       request_id);
 
 	if (k_msgq_put(&download_q, &request, K_NO_WAIT) != 0) {
+		ota_arbiter_end(request.ota_lock_token);
 		atomic_set(&download_active, 0);
 		return -EBUSY;
 	}

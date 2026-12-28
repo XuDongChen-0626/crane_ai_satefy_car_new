@@ -5,6 +5,7 @@
     "ProjectName": "craner_ai_safety_car",
     "ProductId": 61,
     "DeviceId": 36,
+    "OtaTarget": "192.168.61.36",
     "ZephyrBase": "../../zephyr",
     "ZephyrSdkInstallDir": "../../zephyr-sdk-1.0.1"
   },
@@ -23,6 +24,17 @@
       "IWDG1_SW": "0x1",
       "FZ_IWDG_STOP": "0x0",
       "FZ_IWDG_SDBY": "0x0"
+    },
+    "Ota": {
+      "Port": 1337,
+      "ConnType": "udp",
+      "McuMgr": "mcumgr",
+      "ImagePath": "",
+      "AppSignedBinPath": "{BuildDir}/{ProjectName}/zephyr/zephyr.signed.bin",
+      "AppSignedHexPath": "{BuildDir}/{ProjectName}/zephyr/zephyr.signed.hex",
+      "OtaOutputDir": "{BuildDir}/ota_images",
+      "OtaUpdateBinPath": "{OtaOutputDir}/app_update_signed.bin",
+      "OtaUpdateHexPath": "{OtaOutputDir}/app_update_signed.hex"
     }
   }
 }

@@ -226,10 +226,20 @@ build/craner_car_stm32h743zit6_v3_flat_top/craner_ai_safety_car/zephyr/zephyr.si
 build/craner_car_stm32h743zit6_v3_luffing/craner_ai_safety_car/zephyr/zephyr.signed.bin
 ```
 
-旧的 MCUmgr 固件上传、镜像 test/confirm、OS 管理组及项目侧局域网 OTA
-配置已删除。MCUmgr UDP 1337 仅保留文件系统（FS）组，用于局域网拉取 SD 卡
-离线日志；该通道不能上传固件或管理 MCUboot 镜像。
+局域网 MCUmgr UDP OTA 已恢复：IMG 组用于固件上传、擦除、test/confirm，OS 组
+用于局域网复位，FS 组继续用于拉取 SD 卡离线日志。远程 MQTT+HTTP OTA 和局域网
+MCUmgr OTA 完全对等，通过应用层 `ota_arbiter` 的单一 OTA 步骤锁互斥：
 
+- 每个 OTA 步骤执行前都以非阻塞方式尝试获取锁；获取失败立即返回 busy，不等待、不抢占。
+- 远程 HTTP 下载进入队列前获取锁，并持有到整个下载、slot1 写入和校验结束。
+- 远程下载成功入队后才返回 `accepted`，随后按既有格式返回最终 `ok/fail` 结果。
+- `ota_test`、`reset`、`ota_confirm`、`ota_info` 保持原有同步应答流程；拿不到锁时直接返回 `fail` 和失败原因，不改变上位机协议。
+- MCUmgr 多分片 `image upload` 在首个分片获取锁并持续持有到上传完成、出错或空闲超时；上传期间其他 OTA 步骤返回 `EBUSY`。
+- MCUmgr 的 IMG 命令和 OS reset 在步骤执行期间持锁；远程正在执行 OTA 步骤时直接返回 `EBUSY`。
+- FS 日志下载只访问 SD 卡，不获取 OTA 步骤锁，不受影响。
+
+由于锁按步骤而不是按整条业务流程持有，两边步骤可能先后交替执行。各流程后续的
+hash 校验会阻止错误镜像被 test 或 confirm，不会发生跨流程并发写坏 slot1。
 ## 7. 关键配置
 
 默认已在 `prj.conf` 和两个产品配置中启用：
@@ -245,6 +255,12 @@ CONFIG_APP_MQTT_CID_SUFFIX="-car"
 CONFIG_APP_MQTT_RECONNECT_MIN_DELAY_MS=5000
 CONFIG_APP_MQTT_RECONNECT_MAX_DELAY_MS=300000
 CONFIG_APP_MQTT_PING_TIMEOUT_MS=10000
+CONFIG_OTA_ARBITER=y
+CONFIG_OTA_ARBITER_UPLOAD_TIMEOUT_MS=30000
+CONFIG_MCUMGR_GRP_IMG=y
+CONFIG_MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK=y
+CONFIG_MCUMGR_GRP_IMG_MUTEX=y
+CONFIG_MCUMGR_GRP_OS=y
 
 # 网络池与附属模块对齐
 CONFIG_NET_PKT_RX_COUNT=48

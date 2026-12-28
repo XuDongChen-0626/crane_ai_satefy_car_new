@@ -40,6 +40,7 @@
 #include "car_debug_mqtt.h"
 #endif
 #include "device_identity_service.h"
+#include "ota_arbiter.h"
 #include "ota_http.h"
 #include "ota_manager_service.h"
 
@@ -177,6 +178,7 @@ static char debug_reply_topic[CONFIG_APP_MQTT_TOPIC_MAX];
 #endif
 static char mqtt_cid[CONFIG_APP_MQTT_CID_MAX];
 static bool ota_boot_notice_published;
+static uint32_t remote_reset_token;
 
 static void ota_reset_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(ota_reset_work, ota_reset_handler);
@@ -747,8 +749,12 @@ static void ota_reset_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
+	uint32_t token = remote_reset_token;
+
+	remote_reset_token = 0U;
 	LOG_INF("Executing requested device reset");
 	(void)ota_manager_reset();
+	ota_arbiter_end(token);
 }
 
 static void handle_ota_command(char *payload)
@@ -799,7 +805,7 @@ static void handle_ota_command(char *payload)
 			const char *reason = "download request rejected";
 
 			if (ret == -EBUSY) {
-				reason = "another download is in progress";
+				reason = "another OTA step is in progress";
 			} else if (ret == -EPERM) {
 				reason = "confirm or roll back the current test image first";
 			}
@@ -811,12 +817,7 @@ static void handle_ota_command(char *payload)
 	}
 
 	if (strcmp(command.cmd, "ota_test") == 0) {
-		if (ota_http_download_busy()) {
-			(void)mqtt_publish_ota_simple(command.request_id,
-						      command.cmd, "fail",
-						      "download is still in progress");
-			return;
-		}
+		uint32_t token;
 
 		if ((fields & BIT(MQTT_OTA_FIELD_HASH)) == 0U) {
 			(void)mqtt_publish_ota_simple(command.request_id,
@@ -831,6 +832,15 @@ static void handle_ota_command(char *payload)
 			return;
 		}
 
+		if (ota_arbiter_try_begin(OTA_ARBITER_USER_REMOTE,
+					  OTA_ARBITER_STEP_TEST,
+					  &token) != 0) {
+			(void)mqtt_publish_ota_simple(
+				command.request_id, command.cmd, "fail",
+				"another OTA step is in progress");
+			return;
+		}
+
 		ret = ota_manager_request_image_test(command.hash);
 		if (ret != 0) {
 			const char *reason =
@@ -842,20 +852,26 @@ static void handle_ota_command(char *payload)
 
 			(void)mqtt_publish_ota_simple(
 				command.request_id, command.cmd, "fail", reason);
+			ota_arbiter_end(token);
 			return;
 		}
 
 		(void)mqtt_publish_ota_simple(
 			command.request_id, command.cmd, "ok",
 			"MCUboot test image armed; send reset to reboot");
+		ota_arbiter_end(token);
 		return;
 	}
 
 	if (strcmp(command.cmd, "reset") == 0) {
-		if (ota_http_download_busy()) {
-			(void)mqtt_publish_ota_simple(command.request_id,
-						      command.cmd, "fail",
-						      "download is still in progress");
+		uint32_t token;
+
+		if (ota_arbiter_try_begin(OTA_ARBITER_USER_REMOTE,
+					  OTA_ARBITER_STEP_RESET,
+					  &token) != 0) {
+			(void)mqtt_publish_ota_simple(
+				command.request_id, command.cmd, "fail",
+				"another OTA step is in progress");
 			return;
 		}
 
@@ -863,27 +879,43 @@ static void handle_ota_command(char *payload)
 			command.request_id, command.cmd, "ok",
 			"reset accepted; rebooting in 2 seconds");
 		if (ret != 0) {
+			ota_arbiter_end(token);
 			LOG_ERR("Cannot publish reset acknowledgement: %d", ret);
 			return;
 		}
 
+		remote_reset_token = token;
 		if (k_work_schedule(
 			    &ota_reset_work,
 			    K_MSEC(CONFIG_APP_MQTT_OTA_RESET_DELAY_MS)) < 0) {
+			remote_reset_token = 0U;
+			ota_arbiter_end(token);
 			LOG_ERR("Cannot schedule device reset");
 			(void)mqtt_publish_ota_simple(
 				command.request_id, command.cmd, "fail",
 				"cannot schedule device reset");
+			return;
 		}
 		return;
 	}
 
 	if (strcmp(command.cmd, "ota_confirm") == 0) {
+		uint32_t token;
+
 		if ((fields & BIT(MQTT_OTA_FIELD_HASH)) != 0U &&
 		    !ota_hash_is_valid(command.hash)) {
 			(void)mqtt_publish_ota_simple(
 				command.request_id, command.cmd, "fail",
 				"hash must be exactly 8 hex characters");
+			return;
+		}
+
+		if (ota_arbiter_try_begin(OTA_ARBITER_USER_REMOTE,
+					  OTA_ARBITER_STEP_CONFIRM,
+					  &token) != 0) {
+			(void)mqtt_publish_ota_simple(
+				command.request_id, command.cmd, "fail",
+				"another OTA step is in progress");
 			return;
 		}
 
@@ -899,14 +931,26 @@ static void handle_ota_command(char *payload)
 				command.request_id, command.cmd, "fail",
 				"image confirmation failed");
 		}
+		ota_arbiter_end(token);
 		return;
 	}
 
 	if (strcmp(command.cmd, "ota_info") == 0) {
+		uint32_t token;
+
+		if (ota_arbiter_try_begin(OTA_ARBITER_USER_REMOTE,
+					  OTA_ARBITER_STEP_INFO,
+					  &token) != 0) {
+			(void)mqtt_publish_ota_simple(
+				command.request_id, command.cmd, "fail",
+				"another OTA step is in progress");
+			return;
+		}
+
 		mqtt_publish_ota_info(command.request_id);
+		ota_arbiter_end(token);
 		return;
 	}
-
 	(void)mqtt_publish_ota_simple(command.request_id, command.cmd, "fail",
 				      "unsupported OTA command");
 }

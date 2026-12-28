@@ -45,9 +45,8 @@ git submodule update --init --recursive
 .\dev.ps1 flash -config project_config_flat_top.json -include_bootloader
 ```
 
-固件升级使用 MQTT + HTTP 远程 OTA，详见
-`docs/小车-MQTT-HTTP-OTA流程.md`。旧的 MCUmgr 固件上传和镜像管理命令已移除；
-MCUmgr UDP 1337 仅用于离线日志下载。
+固件升级同时支持 MQTT + HTTP 远程 OTA 和局域网 MCUmgr UDP OTA，详见
+`docs/小车-MQTT-HTTP-OTA流程.md`。两条链路完全对等，通过应用层 OTA 步骤互斥锁保证同一时间只有一方的某个 OTA 步骤可以读写 slot1。局域网环境下可直接通过 MCUmgr UDP 1337 上传固件、管理镜像或下载离线日志。
 
 远程 Shell 调试复用现有 MQTT 连接，详见 `docs/小车-MQTT远程调试流程.md`。
 第一阶段使用明文 MQTT 会话认证，上线前应配置精确 Topic ACL。
